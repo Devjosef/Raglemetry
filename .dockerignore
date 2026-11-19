@@ -1,0 +1,12 @@
+.git/
+.venv/
+.gitignore
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+data/vectorstore/
+data/ingested/
+*.egg-info/
+.DS_Store
+*.log

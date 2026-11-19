@@ -1,0 +1,9 @@
+pyyaml
+requests
+numpy
+rank-bm25
+fastapi
+uvicorn
+python-dotenv
+pytest
+httpx
