@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raglemetry</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 40 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M1 13h9l3-9 5 17 4-12 3 4h14"/>
+      </svg>
+      <div class="brand-text">
+        <span class="brand-name">Raglemetry</span>
+        <span class="brand-sub">incident answers, traced to evidence</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="provider-badge" class="badge" hidden></span>
+      <button id="settings-open" class="ghost" type="button">OpenRouter key</button>
+    </div>
+  </header>
+
+  <main id="chat" class="chat" aria-live="polite">
+    <section id="welcome" class="welcome">
+      <h1>What are we investigating?</h1>
+      <p>Ask about logs, commits, telemetry, or runbooks. Every answer links back to the evidence it used.</p>
+      <div class="legend" aria-label="Evidence types">
+        <span data-type="application_log">logs</span>
+        <span data-type="git_commit">commits</span>
+        <span data-type="database_telemetry">metrics</span>
+        <span data-type="runbook">runbooks</span>
+      </div>
+      <div id="suggestions" class="suggestions"></div>
+    </section>
+    <ol id="messages" class="messages"></ol>
+  </main>
+
+  <form id="composer" class="composer" autocomplete="off">
+    <textarea id="input" rows="1" maxlength="1000" placeholder="Ask about an incident" aria-label="Question"></textarea>
+    <button id="send" type="submit">Send</button>
+  </form>
+  <p class="footnote">Synthetic incident data. Citations are checked against retrieved evidence, not for factual accuracy.</p>
+
+  <dialog id="settings">
+    <form method="dialog" class="settings-form">
+      <h2>Bring your own OpenRouter key</h2>
+      <p>Optional. Paste an OpenRouter key to use any model on OpenRouter, such as GPT, Claude, Gemini, or Llama. Keys from other providers and chat subscriptions do not work here. The key stays in this browser tab (session storage) and is sent only with your questions. Leave it empty to use the model this server provides.</p>
+      <input id="key-input" type="password" placeholder="sk-or-..." autocomplete="off" spellcheck="false">
+      <div class="settings-actions">
+        <button id="key-clear" class="ghost" type="button">Clear</button>
+        <button id="key-save" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
