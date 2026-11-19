@@ -1,0 +1,30 @@
+app = "raglemetry"
+primary_region = "sjc"
+console_command = "uvicorn raglemetry.api:app --host 0.0.0.0 --port 8000"
+
+[build]
+  builder = "dockerfile"
+  dockerfile = "Dockerfile"
+
+[env]
+  RAGLEMETRY_ENV = "production"
+  LLM_MODE = "auto"
+
+[[services]]
+  internal_port = 8000
+  processes = ["web"]
+  protocol = "http"
+  script_checks = []
+  
+  [services.concurrency]
+    hard_limit = 25
+    soft_limit = 20
+  
+  [services.tcp_checks]
+    grace_period_seconds = 10
+    interval_seconds = 15
+    timeout_seconds = 2
+    
+  [[services.ports]]
+    handlers = ["http"]
+    port = 8000

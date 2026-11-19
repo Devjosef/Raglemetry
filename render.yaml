@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: raglemetry
+    runtime: docker
+    plan: free
+    autoDeploy: false
+    docker:
+      dockerfile: ./Dockerfile
+    envVars:
+      - key: RAGLEMETRY_ENV
+        value: production
+      - key: OPENROUTER_API_KEY
+        scope: RUN_TIME
+      - key: LLM_MODE
+        value: auto
