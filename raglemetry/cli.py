@@ -232,6 +232,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help")):
         argv = ["up", *argv]
 
+    if argv and argv[0] == "test":
+        return cmd_test(argparse.Namespace(pytest_args=argv[1:]))
+
     args = build_parser().parse_args(argv)
     return args.func(args)
 
