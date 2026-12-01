@@ -21,7 +21,7 @@ docker run --rm -p 8000:8000 -e OPENROUTER_API_KEY=... raglemetry
 ```
 
 - The image listens on `$PORT` (default 8000), and its health check is `/api/health`.
-- **The Docker image builds and starts successfully. The health endpoint returns HTTP 200.** `requirements.txt` pulls the default PyTorch build with CUDA libraries, so the image is several GB.
+- **The image builds and runs.** The health check returns 200, and retrieval-only answers and the docs page work inside the container. It is large, about 10 GB, because `requirements.txt` pulls the default PyTorch build with CUDA libraries.
 - To reach Ollama on the host from the container, set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `LLM_MODE=ollama`.
 
 Tested on macOS with Apple silicon. Linux should work, and Windows is untested. `raglemetry test` runs the tests.
@@ -55,7 +55,7 @@ The static route can pair a static host with a small rate-limited proxy, such as
 - The benchmark is 10 synthetic queries and measures retrieval only.
 - No streaming. The page waits for the whole answer.
 - No rate limiting or authentication on `/api/chat`.
-- The Docker image is untested and large.
+- The Docker image is large, about 10 GB.
 - The vector store uses pickle. Only point `data/vectorstore/` at a folder you trust.
 
 ## Non-goals and post-launch work

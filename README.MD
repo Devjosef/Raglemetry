@@ -30,7 +30,7 @@ Opens http://localhost:8000. With Ollama installed, the first run pulls Mistral 
 - The retrieval benchmark (10 synthetic queries) gives Hit@5 100%, Hit@1 60%, and MRR 0.783. It measures retrieval only, on a small synthetic set.
 - Citation checks confirm a cited source was retrieved. They do not confirm the source supports the claim.
 - Each question stands alone. There is no conversation memory, by design.
-- The Docker image has not been built or run yet.
+- The Docker image builds and runs. The health check at `/api/health` returns 200, and retrieval-only answers work inside the container. The image is large, about 10 GB, because it includes CUDA PyTorch.
 
 ## Documentation
 
