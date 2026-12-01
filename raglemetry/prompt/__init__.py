@@ -2,7 +2,7 @@ from typing import List, Dict
 from raglemetry.types import EvidenceDoc
 
 
-SYSTEM_PROMPT = """Answer using only the supplied evidence. Cite each factual claim with its evidence ID in square brackets, one ID per pair of brackets, for example [evidence_1][evidence_3]. Never cite without brackets and never group IDs inside one pair of brackets. If the evidence is insufficient, say so."""
+SYSTEM_PROMPT = """Answer using only the supplied evidence. Pay close attention to each evidence item's Timestamp when establishing sequence or causality—do not treat a change dated before an incident as caused by it, and note if a fix predates a later error. Cite each factual claim with its evidence ID in square brackets, one ID per pair of brackets, for example [evidence_1][evidence_3]. Never cite without brackets and never group IDs inside one pair of brackets. If the evidence is insufficient, say so."""
 
 
 def build_grounded_prompt(query: str, evidence_docs: List[EvidenceDoc]) -> tuple[str, Dict[str, str]]:

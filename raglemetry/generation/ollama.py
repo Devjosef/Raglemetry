@@ -21,7 +21,7 @@ class OllamaProvider(LLMProvider):
             return False
     
     def generate(self, prompt: str) -> LLMResponse:
-        start_time = time.time()
+        start_time = time.perf_counter()
         
         try:
             response = requests.post(
@@ -30,7 +30,11 @@ class OllamaProvider(LLMProvider):
                     "model": self.model,
                     "prompt": prompt,
                     "stream": False,
-                    "options": {"temperature": 0.2},
+                    "keep_alive": "2m",
+                    "options": {
+                        "temperature": 0.2,
+                        "num_predict": 300,
+                    },
                 },
                 timeout=120
             )
@@ -39,13 +43,13 @@ class OllamaProvider(LLMProvider):
             data = response.json()
             text = data.get("response", "")
             
-            latency_ms = (time.time() - start_time) * 1000
+            latency_ms = (time.perf_counter() - start_time) * 1000
             
             return LLMResponse(
                 text=text,
                 model=self.model,
-                input_tokens=None,
-                output_tokens=None,
+                input_tokens=data.get("prompt_eval_count"),
+                output_tokens=data.get("eval_count"),
                 latency_ms=latency_ms
             )
         
