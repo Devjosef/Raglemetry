@@ -11,6 +11,14 @@ from raglemetry.generation.openrouter import OpenRouterProvider
 from raglemetry.pipeline import RAGPipeline
 
 WEB_DIR = PROJECT_ROOT / "web"
+DOCS_DIR = PROJECT_ROOT / "docs"
+DOC_PAGES = [
+    ("start-here", "start-here.md"),
+    ("how-it-works", "how-it-works.md"),
+    ("why", "why.md"),
+    ("your-data", "your-data.md"),
+    ("running-it", "running-it.md"),
+]
 NO_ANSWER_MODELS = {"error", "retrieval-only"}
 
 
@@ -54,13 +62,25 @@ class HealthResponse(BaseModel):
     model: Optional[str]
 
 
+class DocPage(BaseModel):
+    slug: str
+    title: str
+    file: str
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.pipeline = RAGPipeline()
     yield
 
 
-app = FastAPI(title="Raglemetry", lifespan=lifespan)
+app = FastAPI(
+    title="Raglemetry",
+    lifespan=lifespan,
+    docs_url="/api/reference",
+    redoc_url=None,
+    openapi_url="/api/openapi.json",
+)
 
 if CORS_ORIGINS:
     app.add_middleware(
@@ -77,6 +97,19 @@ def health() -> HealthResponse:
     if provider is None:
         return HealthResponse(provider="none", model=None)
     return HealthResponse(provider=type(provider).__name__.removesuffix("Provider").lower(), model=provider.model)
+
+
+@app.get("/api/docs", response_model=List[DocPage])
+def docs_index() -> List[DocPage]:
+    pages = []
+    for slug, file in DOC_PAGES:
+        path = DOCS_DIR / file
+        if not path.is_file():
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        title = next((line[2:].strip() for line in lines if line.startswith("# ")), slug)
+        pages.append(DocPage(slug=slug, title=title, file=file))
+    return pages
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -114,6 +147,9 @@ def chat(
         evidence=evidence,
     )
 
+
+if DOCS_DIR.is_dir():
+    app.mount("/docs-src", RevalidatingStaticFiles(directory=DOCS_DIR), name="docs-src")
 
 if WEB_DIR.is_dir():
     app.mount("/", RevalidatingStaticFiles(directory=WEB_DIR, html=True), name="web")

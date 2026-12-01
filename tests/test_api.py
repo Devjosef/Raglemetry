@@ -67,3 +67,32 @@ def test_request_key_selects_openrouter_provider(monkeypatch):
     assert used["key"] == "sk-or-test"
     assert data["model"] == "openrouter-model"
     assert data["ok"] is True
+
+
+def test_docs_index_follows_the_explicit_order_and_serves_markdown():
+    client = TestClient(api.app)
+    pages = client.get("/api/docs").json()
+
+    assert [page["slug"] for page in pages] == ["start-here", "how-it-works", "why", "your-data", "running-it"]
+    assert pages[0]["title"] == "Start here" and pages[0]["file"] == "start-here.md"
+    assert all(page["title"] for page in pages)
+
+    markdown = client.get(f"/docs-src/{pages[0]['file']}")
+    assert markdown.status_code == 200 and markdown.text.startswith("# Start here")
+    assert client.get("/docs-src/../README.MD").status_code == 404
+    assert client.get("/docs.html").status_code == 200
+
+
+def test_every_doc_link_points_to_a_listed_page_and_no_doc_is_unlisted():
+    import re
+
+    client = TestClient(api.app)
+    pages = client.get("/api/docs").json()
+    files = {page["file"] for page in pages}
+
+    for page in pages:
+        text = client.get(f"/docs-src/{page['file']}").text
+        for target in re.findall(r"\]\(([a-z0-9-]+\.md)\)", text):
+            assert target in files, f"{page['file']} links to missing {target}"
+
+    assert {path.name for path in api.DOCS_DIR.glob("*.md")} == files
