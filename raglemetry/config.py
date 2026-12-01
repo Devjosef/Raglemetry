@@ -28,7 +28,6 @@ RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "5"))
 HYBRID_ALPHA = float(os.getenv("HYBRID_ALPHA", "0.7"))
 
 LLM_TIMEOUT = int(os.getenv("LLM_TIMEOUT", "30000"))
-RETRIEVAL_TIMEOUT = int(os.getenv("RETRIEVAL_TIMEOUT", "5000"))
 
 CORS_ORIGINS = [o.strip() for o in os.getenv("RAGLEMETRY_CORS_ORIGINS", "").split(",") if o.strip()]
 
