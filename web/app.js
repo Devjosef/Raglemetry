@@ -1,10 +1,15 @@
 const API_BASE = window.RAGLEMETRY_API || "";
 const KEY_STORAGE = "raglemetry_openrouter_key";
 const SUGGESTIONS = [
-  "What caused the database connection pool to saturate?",
-  "What code change caused the CPU spike in the cache layer?",
-  "How do I fix slow database queries?",
+  "Why did requests time out waiting for database connections?",
+  "What changed before the CPU spike in the cache layer?",
+  "Which database events are related to the slow queries?",
 ];
+const RETRIEVAL_ONLY_BADGE = "Retrieval-only mode \u2014 add an Ollama or OpenRouter key for an AI answer";
+const RETRIEVAL_ONLY_NOTICE =
+  "Retrieval-only mode. These are the most relevant pieces of evidence for your question. Add an Ollama or OpenRouter key for a written answer.";
+
+let serverProvider = null;
 
 const SOURCE_LABELS = {
   application_log: "log",
@@ -115,13 +120,18 @@ function renderSources(evidence) {
 
 function renderAssistant(item, data) {
   item.replaceChildren();
-  if (!data.ok) item.classList.add("failed");
+  const retrievalOnly = data.model === "retrieval-only";
+  if (retrievalOnly) item.classList.add("notice");
+  else if (!data.ok) item.classList.add("failed");
 
   const bubble = el("div", "bubble");
   const evidenceByLabel = Object.fromEntries(data.evidence.map((e) => [e.label, e]));
   const { wrapper, nodes } = renderSources(data.evidence);
 
-  if (data.ok) {
+  if (retrievalOnly) {
+    bubble.textContent = RETRIEVAL_ONLY_NOTICE;
+    wrapper.open = true;
+  } else if (data.ok) {
     renderAnswer(bubble, data.answer.trim(), data.citations, evidenceByLabel, nodes);
   } else {
     bubble.textContent = data.answer;
@@ -187,22 +197,34 @@ async function ask(question) {
   }
 }
 
+function updateBadge() {
+  if (!serverProvider) return;
+  const hasKey = Boolean(sessionStorage.getItem(KEY_STORAGE));
+  badge.hidden = false;
+  badge.classList.remove("off");
+  delete badge.dataset.action;
+
+  if (serverProvider.provider === "unreachable") {
+    badge.textContent = "Server unreachable";
+    badge.classList.add("off");
+  } else if (hasKey) {
+    badge.textContent = "OpenRouter | your key";
+  } else if (serverProvider.provider === "none") {
+    badge.textContent = RETRIEVAL_ONLY_BADGE;
+    badge.dataset.action = "key";
+  } else {
+    badge.textContent = `${displayProvider(serverProvider.provider)} | ${displayModel(serverProvider.model)}`;
+  }
+}
+
 async function loadHealth() {
   try {
     const response = await fetch(`${API_BASE}/api/health`);
-    const data = await response.json();
-    badge.hidden = false;
-    if (data.provider === "none") {
-      badge.textContent = "No model connected";
-      badge.classList.add("off");
-    } else {
-      badge.textContent = `${displayProvider(data.provider)} | ${displayModel(data.model)}`;
-    }
+    serverProvider = await response.json();
   } catch {
-    badge.hidden = false;
-    badge.textContent = "Server unreachable";
-    badge.classList.add("off");
+    serverProvider = { provider: "unreachable", model: null };
   }
+  updateBadge();
 }
 
 function autosize() {
@@ -233,21 +255,28 @@ input.addEventListener("keydown", (event) => {
   }
 });
 
-document.getElementById("settings-open").addEventListener("click", () => {
+function openKeyDialog() {
   keyInput.value = sessionStorage.getItem(KEY_STORAGE) || "";
   settings.showModal();
+}
+
+document.getElementById("settings-open").addEventListener("click", openKeyDialog);
+badge.addEventListener("click", () => {
+  if (badge.dataset.action === "key") openKeyDialog();
 });
 
 document.getElementById("key-save").addEventListener("click", () => {
   const value = keyInput.value.trim();
   if (value) sessionStorage.setItem(KEY_STORAGE, value);
   else sessionStorage.removeItem(KEY_STORAGE);
+  updateBadge();
 });
 
 document.getElementById("key-clear").addEventListener("click", () => {
   sessionStorage.removeItem(KEY_STORAGE);
   keyInput.value = "";
   settings.close();
+  updateBadge();
 });
 
 loadHealth();

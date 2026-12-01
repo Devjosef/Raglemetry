@@ -58,11 +58,18 @@ body {
 
 .badge {
   font: 0.75rem var(--mono);
+  font-weight: 400;
+  color: var(--ink);
   padding: 4px 10px;
   border: 1px solid var(--ink);
   border-radius: 4px;
   background: var(--card);
+  text-align: left;
+  cursor: default;
 }
+.badge:hover { filter: none; }
+.badge[data-action] { cursor: pointer; border-style: dashed; }
+.badge[data-action]:hover { background: var(--paper); }
 .badge.off { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
 
 button {
@@ -114,6 +121,7 @@ button.ghost { background: transparent; color: var(--ink); font-weight: 500; pad
 .msg.user .bubble { background: var(--ink); color: var(--paper); max-width: 85%; border-bottom-right-radius: 2px; }
 .msg.assistant .bubble { background: var(--card); border: 1px solid var(--ink); border-bottom-left-radius: 2px; font: 1.02rem/1.65 var(--serif); }
 .msg.assistant.failed .bubble { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); font-family: inherit; }
+.msg.assistant.notice .bubble { background: var(--paper); border-style: dashed; color: var(--muted); font: 0.95rem/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
 
 .cite {
   display: inline-block;

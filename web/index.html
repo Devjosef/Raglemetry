@@ -18,7 +18,7 @@
       </div>
     </div>
     <div class="topbar-actions">
-      <span id="provider-badge" class="badge" hidden></span>
+      <button id="provider-badge" class="badge" type="button" hidden></button>
       <button id="settings-open" class="ghost" type="button">OpenRouter key</button>
     </div>
   </header>
@@ -47,7 +47,7 @@
   <dialog id="settings">
     <form method="dialog" class="settings-form">
       <h2>Bring your own OpenRouter key</h2>
-      <p>Optional. Paste an OpenRouter key to use any model on OpenRouter, such as GPT, Claude, Gemini, or Llama. Keys from other providers and chat subscriptions do not work here. The key stays in this browser tab (session storage) and is sent only with your questions. Leave it empty to use the model this server provides.</p>
+      <p>Optional. Paste an OpenRouter key to use any model on OpenRouter, such as GPT, Claude, Gemini, or Llama. Keys from other providers and chat subscriptions do not work here. The key stays in this browser tab (session storage) and is sent only with your questions. To use a local model instead, install Ollama and run <code>raglemetry</code>.</p>
       <input id="key-input" type="password" placeholder="sk-or-..." autocomplete="off" spellcheck="false">
       <div class="settings-actions">
         <button id="key-clear" class="ghost" type="button">Clear</button>
