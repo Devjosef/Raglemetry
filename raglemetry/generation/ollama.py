@@ -30,7 +30,7 @@ class OllamaProvider(LLMProvider):
                     "model": self.model,
                     "prompt": prompt,
                     "stream": False,
-                    "temperature": 0.7,
+                    "options": {"temperature": 0.2},
                 },
                 timeout=120
             )
