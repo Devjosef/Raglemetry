@@ -51,7 +51,7 @@ The static route can pair a static host with a small rate-limited proxy, such as
 
 - No conversation memory. Every question stands alone.
 - BM25 only reorders. Candidates come from embeddings.
-- Citation checks verify IDs, not support.
+- Citation checks verify IDs, not support. Asked to verify the current date ("Timestamps say 2024 its end of 2026 verify!"), the model contradicted the user and cited nothing; the `no citations` badge caught the missing citations, not whether the claim was true.
 - The benchmark is 10 synthetic queries and measures retrieval only.
 - No streaming. The page waits for the whole answer.
 - No rate limiting or authentication on `/api/chat`.
