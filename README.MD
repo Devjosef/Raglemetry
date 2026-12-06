@@ -1,6 +1,8 @@
 # Raglemetry
 
-Local-first RAG prototype for incident diagnosis. Retrieval works out of the box; optional Ollama or OpenRouter key enables generation.
+Local RAG prototype for incident diagnosis. Retrieval works out of the box; an optional Ollama or OpenRouter key enables generation.
+
+![Raglemetry answering an incident question with cited evidence](docs/screenshot-chat.png)
 
 Ask a question about logs, commits, metrics, and runbooks. Each answer cites its evidence, and every citation is checked against what was retrieved. It ships with a small synthetic incident corpus, so you can try it without any data of your own.
 
@@ -24,13 +26,26 @@ Opens http://localhost:8000. With Ollama installed, the first run pulls Mistral 
 | `raglemetry test` | run the tests |
 | `raglemetry eval` | run the retrieval benchmark |
 
+## Run with Docker
+
+```bash
+docker build -t raglemetry .
+docker run --rm -p 8000:8000 raglemetry
+```
+
+The image uses CPU-only PyTorch and has the embedding model baked in, so it starts without downloading anything. It is 2.65 GB on disk (616 MB compressed). Memory use is about 941 MiB when idle, measured on Docker Desktop, so plan for a host with at least 1 to 2 GB.
+
 ## Status
 
 - `raglemetry test` runs 31 tests, all passing at the time of writing.
 - The retrieval benchmark (10 synthetic queries) gives Hit@5 100%, Hit@1 60%, and MRR 0.783. It measures retrieval only, on a small synthetic set.
-- Citation checks confirm a cited source was retrieved. They do not confirm the source supports the claim.
+- The Docker image builds and runs. `/api/health` returns 200, and retrieval-only answers work inside the container.
+
+## Known limits
+
+- Citation checks confirm that a cited source was retrieved. They do not confirm the source supports the claim.
 - Each question stands alone. There is no conversation memory, by design.
-- The Docker image builds and runs. The health check at `/api/health` returns 200, and retrieval-only answers work inside the container. The image is large, about 10 GB, because it includes CUDA PyTorch.
+- Small local models can answer questions that are not about the evidence. The prompt includes the current UTC date, supplied by the server and not citable, so date questions get a sensible answer, and such answers are flagged as having no citations.
 
 ## Documentation
 
