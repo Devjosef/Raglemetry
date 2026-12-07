@@ -16,7 +16,7 @@ The model only ever sees the documents retrieved for your question, and it has t
 *What it costs:* keyword matching only reorders what the embeddings already found. It cannot rescue a document they missed. Letting both bring candidates is the first retrieval upgrade on the list in [Running it for others](running-it.md).
 
 **A small model that lives in the same process.** The embedding model, all-MiniLM-L6-v2, needs no API key, sends no data anywhere, and is quick enough for thousands of documents.
-*What it costs:* it pulls in PyTorch, so the process peaks around 660 MB of RAM and the Docker image is about 10 GB. It is also English-centric and reads only about the first 256 tokens of a document, which is one reason ingestion keeps documents under 1,500 characters.
+*What it costs:* it pulls in PyTorch, so the container uses about 941 MiB of RAM when idle (measured on Docker Desktop). The Docker image uses the CPU-only build and is 2.65 GB on disk (616 MB compressed). It is also English-centric and reads only about the first 256 tokens of a document, which is one reason ingestion keeps documents under 1,500 characters.
 
 **Rebuilding the index on every start.** It can never go stale, and switching between the bundled corpus and your own needs no cache logic at all.
 *What it costs:* startup gets slower as the corpus grows. Saving vectors with a content hash is a straightforward upgrade.

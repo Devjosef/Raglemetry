@@ -2,7 +2,7 @@
 
 **Hosting it, the limits you should know about, and where it goes next.**
 
-Checked on 2026-11-19. Hosting plans change, so confirm limits on each provider's pricing page before relying on them.
+Hosting plans checked on 2026-11-19. Hosting plans change, so confirm limits on each provider's pricing page before relying on them. Image size and memory figures measured 2026-12-06.
 
 ## Run it
 
@@ -17,11 +17,11 @@ Docker:
 
 ```bash
 docker build -t raglemetry .
-docker run --rm -p 8000:8000 -e OPENROUTER_API_KEY=... raglemetry
+docker run --rm -p 8000:8000 raglemetry
 ```
 
 - The image listens on `$PORT` (default 8000), and its health check is `/api/health`.
-- **The image builds and runs.** The health check returns 200, and retrieval-only answers and the docs page work inside the container. It is large, about 10 GB, because `requirements.txt` pulls the default PyTorch build with CUDA libraries.
+- **The image builds and runs.** The health check returns 200, and retrieval-only answers and the docs page work inside the container, including with no network. The image uses CPU-only PyTorch and has the embedding model baked in. It is 2.65 GB on disk (616 MB compressed) and uses about 941 MiB of RAM when idle, measured on Docker Desktop on 2026-12-06.
 - To reach Ollama on the host from the container, set `OLLAMA_BASE_URL=http://host.docker.internal:11434` and `LLM_MODE=ollama`.
 
 Tested on macOS with Apple silicon. Linux should work, and Windows is untested. `raglemetry test` runs the tests.
@@ -31,13 +31,13 @@ Tested on macOS with Apple silicon. Linux should work, and Windows is untested. 
 | Option | Fit | Why |
 |---|---|---|
 | Fully static site | Best fit | No server and no card. Embeddings are computed at build time, retrieval runs in the browser, and visitors bring an OpenRouter key. Needs retrieval rewritten in JavaScript. |
-| Google Cloud Run | Possible | Free tier of 240,000 vCPU-seconds and 450,000 GiB-seconds a month, scales to zero. Needs a billing account and a slimmer image. The first request after idle is slow. |
-| Render free web service | Does not fit today | 512 MB of RAM, and it spins down after 15 minutes idle. The app peaked at about 660 MB in testing. |
+| Google Cloud Run | Possible | Free tier of 240,000 vCPU-seconds and 450,000 GiB-seconds a month, scales to zero. Needs a billing account and a memory setting of at least 1 GiB, since the app uses about 941 MiB. The first request after idle is slow. |
+| Render free web service | Does not fit | 512 MB of RAM, and it spins down after 15 minutes idle. The app uses about 941 MiB idle. |
 | Hugging Face Spaces | Does not fit | Docker Spaces need a paid plan. Only static Spaces are free. |
 
-The static route can pair a static host with a small rate-limited proxy, such as a Cloudflare Worker, if you want to offer a free model without exposing your own key.
+The static route can pair a static host with a small rate-limited proxy, such as a Cloudflare Worker.
 
-**Making the image smaller.** The embedding model is the heavy part. Install CPU-only PyTorch from `https://download.pytorch.org/whl/cpu` to drop the CUDA libraries, or run the model through ONNX Runtime and drop PyTorch altogether. The second brings memory and size down much further and would make 512 MB tiers practical.
+**Making the image smaller.** The CPU-only PyTorch build is already in the Dockerfile, which removed the CUDA libraries and cut the image from about 10 GB to 2.65 GB. Memory did not fall with it, because the model weights and PyTorch runtime still load into RAM. Running the embedding model directly through ONNX Runtime, without PyTorch, could lower memory further and would need pooling and normalization reimplemented. That is untested, and the retrieval benchmark would need to be re-run to confirm the vectors still match.
 
 ## Before it is public
 
@@ -51,18 +51,18 @@ The static route can pair a static host with a small rate-limited proxy, such as
 
 - No conversation memory. Every question stands alone.
 - BM25 only reorders. Candidates come from embeddings.
-- Citation checks verify IDs, not support. Asked to verify the current date ("Timestamps say 2024 its end of 2026 verify!"), the model contradicted the user and cited nothing; the `no citations` badge caught the missing citations, not whether the claim was true.
+- Citation checks verify IDs, not support. Asked to verify the current date ("Timestamps say 2024 its end of 2026 verify!"), an earlier version of the app contradicted the user and cited nothing. The prompt now includes the current UTC date, but the example stands: small local models can answer off-evidence questions, and the `no citations` badge flags the missing citations rather than checking whether the claim is true.
 - The benchmark is 10 synthetic queries and measures retrieval only.
 - No streaming. The page waits for the whole answer.
 - No rate limiting or authentication on `/api/chat`.
-- The Docker image is large, about 10 GB.
+- Memory use is about 941 MiB idle, too much for 512 MB free tiers.
 - The vector store uses pickle. Only point `data/vectorstore/` at a folder you trust.
 
 ## Non-goals and post-launch work
 
 **Conversation memory is a deliberate non-goal.** Retrieval follows the question just asked, and mixing in earlier turns changes what gets retrieved in ways that are hard to reason about or test. Each question stands alone by design.
 
-**Image slimming (CPU PyTorch or ONNX)** is an optimization, not a launch blocker. It matters only when hosting on a small free tier.
+**Direct ONNX Runtime embeddings** are an optimization, not a launch blocker. CPU-only PyTorch is already done. ONNX matters only when hosting on a small free tier.
 
 **A reranker** would improve Hit@1 by reordering the top results with a stronger model. It is a nice later improvement.
 
