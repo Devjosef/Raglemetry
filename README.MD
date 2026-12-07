@@ -2,7 +2,7 @@
 
 Local RAG prototype for incident diagnosis. Retrieval works out of the box; an optional Ollama or OpenRouter key enables generation.
 
-![Raglemetry answering an incident question with cited evidence](docs/screenshot-chat.png)
+![Raglemetry answering an incident question with cited evidence](prompt & answer & reasons.png)
 
 Ask a question about logs, commits, metrics, and runbooks. Each answer cites its evidence, and every citation is checked against what was retrieved. It ships with a small synthetic incident corpus, so you can try it without any data of your own.
 
