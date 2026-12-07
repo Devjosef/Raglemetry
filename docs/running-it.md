@@ -62,9 +62,9 @@ The static route can pair a static host with a small rate-limited proxy, such as
 
 **Conversation memory is a deliberate non-goal.** Retrieval follows the question just asked, and mixing in earlier turns changes what gets retrieved in ways that are hard to reason about or test. Each question stands alone by design.
 
-**Direct ONNX Runtime embeddings** are an optimization, not a launch blocker. CPU-only PyTorch is already done. ONNX matters only when hosting on a small free tier.
+**Direct ONNX Runtime embeddings** are an optimization, which is being considered. CPU-only PyTorch is already done. ONNX matters only when hosting on a small free tier, this might be scheduled.
 
-**A reranker** would improve Hit@1 by reordering the top results with a stronger model. It is a nice later improvement.
+**A reranker** I can improve Hit@1 by reordering the top results with a stronger model. It is a nice later improvement that i have as a future goal.
 
 ## What comes next
 
