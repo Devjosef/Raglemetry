@@ -58,7 +58,7 @@ The static route can pair a static host with a small rate-limited proxy, such as
 - Memory use is about 941 MiB idle, too much for 512 MB free tiers.
 - The vector store uses pickle. Only point `data/vectorstore/` at a folder you trust.
 
-## Non-goals and post-launch work
+## Non goals and post-launch work
 
 **Conversation memory is a deliberate non-goal.** Retrieval follows the question just asked, and mixing in earlier turns changes what gets retrieved in ways that are hard to reason about or test. Each question stands alone by design.
 
