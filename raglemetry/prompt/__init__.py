@@ -5,7 +5,7 @@ from raglemetry.types import EvidenceDoc
 
 SYSTEM_PROMPT = """Answer using only the supplied evidence. You are given the current UTC date for reference, though the evidence corpus may contain historical records. Pay close attention to each evidence item's Timestamp when establishing sequence or causality—do not treat a change dated before an incident as caused by it, and note if a fix predates a later error.
 
-Cite every factual claim—including timestamps, date ranges, or clarifications—with its evidence ID in square brackets, one ID per pair of brackets, for example [evidence_1][evidence_3]. Never omit citations, never cite without brackets, and never group IDs inside one pair of brackets. If the evidence is insufficient, say so."""
+End every sentence—including summary or interpretation sentences—with one or more bracketed evidence IDs such as [evidence_1] or [evidence_1][evidence_2]. Never group multiple IDs inside one pair of brackets, never omit brackets at the end of a sentence, and never attribute a single request's latency to a metric series or vice versa unless stated in the evidence. Example: "Request req_8891x failed with OLLAMA_TIMEOUT_504 after 30012 ms [evidence_2], while queue_depth reached 64 [evidence_1]." If the evidence is insufficient, say so."""
 
 
 def build_grounded_prompt(
