@@ -1,4 +1,6 @@
+import os
 import time
+from typing import Optional
 import requests
 
 from raglemetry.generation.provider import LLMProvider, LLMResponse
@@ -6,9 +8,11 @@ from raglemetry.config import OLLAMA_BASE_URL, OLLAMA_MODEL
 
 
 class OllamaProvider(LLMProvider):
-    def __init__(self, base_url: str = OLLAMA_BASE_URL, model: str = OLLAMA_MODEL):
-        self.base_url = base_url.rstrip("/")
-        self.model = model
+    def __init__(self, base_url: Optional[str] = None, model: Optional[str] = None):
+        resolved_url = base_url if base_url is not None else os.getenv("OLLAMA_BASE_URL", OLLAMA_BASE_URL)
+        resolved_model = model if model is not None else os.getenv("OLLAMA_MODEL", OLLAMA_MODEL)
+        self.base_url = resolved_url.rstrip("/")
+        self.model = resolved_model
     
     def health_check(self) -> bool:
         try:

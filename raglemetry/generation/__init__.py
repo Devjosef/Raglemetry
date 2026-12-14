@@ -1,3 +1,4 @@
+import os
 from typing import Optional
 from raglemetry.generation.provider import LLMProvider
 from raglemetry.generation.openrouter import OpenRouterProvider
@@ -9,8 +10,9 @@ def get_provider() -> Optional[LLMProvider]:
     provider_name = get_llm_provider()
     
     if provider_name == "openrouter":
+        api_key = os.getenv("OPENROUTER_API_KEY", OPENROUTER_API_KEY)
         try:
-            return OpenRouterProvider(api_key=OPENROUTER_API_KEY)
+            return OpenRouterProvider(api_key=api_key)
         except Exception:
             return None
     
