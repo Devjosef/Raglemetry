@@ -1,15 +1,19 @@
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+import json
 import time
-from typing import Deque, Dict, List, Optional
+from typing import Deque, Dict, Iterator, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from raglemetry.citation import validate_citations
 from raglemetry.config import CORS_ORIGINS, PROJECT_ROOT
 from raglemetry.pipeline import RAGPipeline
+from raglemetry.prompt import build_grounded_prompt
 
 WEB_DIR = PROJECT_ROOT / "web"
 DOCS_DIR = PROJECT_ROOT / "docs"
@@ -59,6 +63,7 @@ class RevalidatingStaticFiles(StaticFiles):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
+    stream: bool = False
 
 
 class EvidenceItem(BaseModel):
@@ -102,6 +107,64 @@ def _client_ip(request: Request) -> str:
         # Leftmost IP is the original client when behind a trusted reverse proxy
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
+
+
+def _build_evidence_items(retrieved_docs) -> List[EvidenceItem]:
+    return [
+        EvidenceItem(
+            label=f"evidence_{index}",
+            id=doc.id,
+            source_type=doc.source_type,
+            timestamp=doc.timestamp.isoformat(),
+            summary=doc.summary,
+            content=doc.content,
+            score=round(score, 4),
+        )
+        for index, (doc, score) in enumerate(
+            zip(retrieved_docs.documents, retrieved_docs.scores), start=1
+        )
+    ]
+
+
+def _stream_chat_ndjson(
+    pipeline: RAGPipeline,
+    question: str,
+    start_time: float,
+) -> Iterator[str]:
+    provider = getattr(pipeline, "provider", None)
+    try:
+        retrieval_result = pipeline.retriever.retrieve(question)
+        evidence = _build_evidence_items(retrieval_result)
+        prompt, evidence_map = build_grounded_prompt(question, retrieval_result.documents)
+
+        chunks: List[str] = []
+        for delta in provider.generate_stream(prompt):
+            chunks.append(delta)
+            yield json.dumps({"type": "delta", "text": delta}) + "\n"
+
+        full_answer = "".join(chunks).strip()
+        citation_report = validate_citations(full_answer, evidence_map)
+        latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
+
+        yield (
+            json.dumps(
+                {
+                    "type": "done",
+                    "answer": full_answer,
+                    "ok": provider.model not in NO_ANSWER_MODELS,
+                    "model": provider.model,
+                    "latency_ms": latency_ms,
+                    "citations": {
+                        "valid": sorted(set(citation_report.valid_citations)),
+                        "hallucinated": sorted(set(citation_report.hallucinated_citations)),
+                    },
+                    "evidence": [item.model_dump() for item in evidence],
+                }
+            )
+            + "\n"
+        )
+    except Exception as exc:
+        yield json.dumps({"type": "error", "error": str(exc)}) + "\n"
 
 
 @asynccontextmanager
@@ -152,24 +215,25 @@ def docs_index() -> List[DocPage]:
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-def chat(request_data: ChatRequest, request: Request) -> ChatResponse:
+def chat(request_data: ChatRequest, request: Request):
+    start_time = time.perf_counter()
     chat_limiter.check(_client_ip(request))
-    result = app.state.pipeline.query(request_data.question.strip())
+    question = request_data.question.strip()
+    pipeline: RAGPipeline = app.state.pipeline
+    provider = getattr(pipeline, "provider", None)
 
-    evidence = [
-        EvidenceItem(
-            label=f"evidence_{index}",
-            id=doc.id,
-            source_type=doc.source_type,
-            timestamp=doc.timestamp.isoformat(),
-            summary=doc.summary,
-            content=doc.content,
-            score=round(score, 4),
+    if request_data.stream and provider is not None and hasattr(provider, "generate_stream"):
+        return StreamingResponse(
+            _stream_chat_ndjson(pipeline, question, start_time),
+            media_type="application/x-ndjson",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
         )
-        for index, (doc, score) in enumerate(
-            zip(result.retrieved_docs.documents, result.retrieved_docs.scores), start=1
-        )
-    ]
+
+    result = pipeline.query(question)
+    evidence = _build_evidence_items(result.retrieved_docs)
 
     return ChatResponse(
         answer=result.answer,

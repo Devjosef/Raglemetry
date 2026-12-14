@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from raglemetry import api
@@ -8,10 +10,30 @@ class StubProvider(LLMProvider):
     model = "stub-model"
 
     def generate(self, prompt: str) -> LLMResponse:
-        return LLMResponse(text="Pool saturated [evidence_1, evidence_9] per evidence_2.", model=self.model, latency_ms=5.0)
+        return LLMResponse(
+            text="Pool saturated [evidence_1, evidence_9] per evidence_2.",
+            model=self.model,
+            latency_ms=5.0,
+        )
 
     def health_check(self) -> bool:
         return True
+
+
+class StreamingStubProvider(StubProvider):
+    def __init__(self, chunks=None, fail_mid_stream: bool = False):
+        self._chunks = chunks if chunks is not None else [
+            "Pool saturated ",
+            "[evidence_1, evidence_9] ",
+            "per evidence_2.",
+        ]
+        self._fail_mid_stream = fail_mid_stream
+
+    def generate_stream(self, prompt: str):
+        for chunk in self._chunks:
+            yield chunk
+        if self._fail_mid_stream:
+            raise RuntimeError("stream interrupted")
 
 
 def make_client(monkeypatch, provider):
@@ -30,7 +52,67 @@ def test_chat_returns_answer_with_checked_citations(monkeypatch):
     assert data["model"] == "stub-model"
     assert data["citations"]["valid"] == ["evidence_1", "evidence_2"]
     assert data["citations"]["hallucinated"] == ["evidence_9"]
-    assert [item["label"] for item in data["evidence"]] == [f"evidence_{i}" for i in range(1, len(data["evidence"]) + 1)]
+    assert [item["label"] for item in data["evidence"]] == [
+        f"evidence_{i}" for i in range(1, len(data["evidence"]) + 1)
+    ]
+
+
+def test_chat_stream_returns_ndjson_deltas_and_done_event(monkeypatch):
+    provider = StreamingStubProvider()
+    with make_client(monkeypatch, provider) as client:
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={"question": "database connection pool", "stream": True},
+        ) as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/x-ndjson")
+            events = [json.loads(line) for line in response.iter_lines() if line]
+
+    deltas = [ev["text"] for ev in events if ev["type"] == "delta"]
+    done_events = [ev for ev in events if ev["type"] == "done"]
+
+    assert deltas == provider._chunks
+    assert len(done_events) == 1
+
+    done = done_events[0]
+    assert done["ok"] is True
+    assert done["model"] == "stub-model"
+    assert done["answer"] == "".join(provider._chunks).strip()
+    assert done["citations"]["valid"] == ["evidence_1", "evidence_2"]
+    assert done["citations"]["hallucinated"] == ["evidence_9"]
+    assert isinstance(done["latency_ms"], float)
+    assert done["evidence"]
+
+
+def test_chat_stream_emits_error_event_on_provider_failure(monkeypatch):
+    provider = StreamingStubProvider(chunks=["partial "], fail_mid_stream=True)
+    with make_client(monkeypatch, provider) as client:
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={"question": "database connection pool", "stream": True},
+        ) as response:
+            assert response.status_code == 200
+            events = [json.loads(line) for line in response.iter_lines() if line]
+
+    assert [ev["type"] for ev in events] == ["delta", "error"]
+    assert "stream interrupted" in events[-1]["error"]
+
+
+def test_chat_stream_falls_back_when_provider_lacks_generate_stream(monkeypatch):
+    with make_client(monkeypatch, StubProvider()) as client:
+        response = client.post(
+            "/api/chat",
+            json={"question": "database connection pool", "stream": True},
+        )
+
+    data = response.json()
+    assert response.status_code == 200
+    assert "content-type" in response.headers
+    assert response.headers["content-type"].startswith("application/json")
+    assert data["ok"] is True
+    assert data["model"] == "stub-model"
 
 
 def test_chat_without_provider_is_not_ok(monkeypatch):

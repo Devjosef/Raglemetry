@@ -14,7 +14,7 @@ from typing import List, Optional
 import requests
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_MODEL = "mistral"
+DEFAULT_MODEL = "qwen2.5-coder:7b"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 

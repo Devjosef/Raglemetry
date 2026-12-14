@@ -133,7 +133,9 @@ async function generateWithOpenRouter(apiKey, question, evidence) {
 
   if (!response.ok) {
     const errText = await response.text().catch(() => "");
-    throw new Error(`OpenRouter returned ${response.status}${errText ? `: ${errText.slice(0, 160)}` : "."}`);
+    throw new Error(
+      `OpenRouter returned ${response.status}${errText ? `: ${errText.slice(0, 160)}` : "."}`
+    );
   }
 
   const payload = await response.json();
@@ -206,7 +208,11 @@ function renderSources(evidence) {
     );
     source.appendChild(summary);
     source.appendChild(
-      el("div", "detail", `${item.id} | ${item.source_type} | ${item.timestamp} | score ${item.score.toFixed(3)}`)
+      el(
+        "div",
+        "detail",
+        `${item.id} | ${item.source_type} | ${item.timestamp} | score ${item.score.toFixed(3)}`
+      )
     );
     source.appendChild(el("pre", "", item.content));
     wrapper.appendChild(source);
@@ -218,40 +224,53 @@ function renderSources(evidence) {
 
 function renderAssistant(item, data) {
   item.replaceChildren();
+  item.classList.remove("notice", "failed");
   const retrievalOnly = data.model === "retrieval-only";
   if (retrievalOnly) item.classList.add("notice");
   else if (!data.ok) item.classList.add("failed");
 
   const bubble = el("div", "bubble");
-  const evidenceByLabel = Object.fromEntries(data.evidence.map((e) => [e.label, e]));
-  const { wrapper, nodes } = renderSources(data.evidence);
+  const evidenceList = Array.isArray(data.evidence) ? data.evidence : [];
+  const evidenceByLabel = Object.fromEntries(evidenceList.map((e) => [e.label, e]));
+  const { wrapper, nodes } = renderSources(evidenceList);
 
   if (retrievalOnly) {
     bubble.textContent = RETRIEVAL_ONLY_NOTICE;
     wrapper.open = true;
   } else if (data.ok) {
-    renderAnswer(bubble, data.answer.trim(), data.citations, evidenceByLabel, nodes);
+    renderAnswer(
+      bubble,
+      (data.answer || "").trim(),
+      data.citations || { valid: [], hallucinated: [] },
+      evidenceByLabel,
+      nodes
+    );
   } else {
-    bubble.textContent = data.answer;
+    bubble.textContent = data.answer || "Unable to generate a response.";
   }
   item.appendChild(bubble);
 
   const meta = el("div", "meta");
-  meta.append(`${displayModel(data.model)} | ${(data.latency_ms / 1000).toFixed(1)} s`);
-  if (data.ok && data.citations.valid.length === 0 && data.citations.hallucinated.length === 0) {
+  const latencySec = ((data.latency_ms || 0) / 1000).toFixed(1);
+  meta.append(`${displayModel(data.model || "unknown")} | ${latencySec} s`);
+  const validCount = data.citations?.valid?.length || 0;
+  const badCount = data.citations?.hallucinated?.length || 0;
+  if (data.ok && validCount === 0 && badCount === 0) {
     meta.append(" | ");
     meta.appendChild(el("span", "flag", "no citations"));
   }
-  if (data.citations.hallucinated.length) {
+  if (badCount > 0) {
     meta.append(" | ");
-    meta.appendChild(el("span", "flag", `${data.citations.hallucinated.length} unverified citation(s)`));
+    meta.appendChild(el("span", "flag", `${badCount} unverified citation(s)`));
   }
   item.appendChild(meta);
 
-  if (data.evidence.length) item.appendChild(wrapper);
+  if (evidenceList.length) item.appendChild(wrapper);
 }
 
 function showTyping(item) {
+  item.replaceChildren();
+  item.classList.remove("notice", "failed");
   const bubble = el("div", "bubble");
   const dots = el("span", "typing");
   dots.append(el("span"), el("span"), el("span"), el("span"), el("span"));
@@ -259,6 +278,87 @@ function showTyping(item) {
   dots.setAttribute("aria-label", "Thinking");
   bubble.appendChild(dots);
   item.appendChild(bubble);
+}
+
+async function consumeNdjsonStream(response, reply) {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let streamedText = "";
+  let streamBubble = null;
+  let finalDone = null;
+  let latestEvidence = [];
+
+  function ensureStreamBubble() {
+    if (!streamBubble) {
+      reply.replaceChildren();
+      reply.classList.remove("notice", "failed");
+      streamBubble = el("div", "bubble", "");
+      reply.appendChild(streamBubble);
+    }
+    return streamBubble;
+  }
+
+  function handleLine(rawLine) {
+    const line = rawLine.trim();
+    if (!line) return;
+    const event = JSON.parse(line);
+
+    if (Array.isArray(event.evidence) && event.evidence.length) {
+      latestEvidence = event.evidence;
+    }
+
+    if (event.type === "delta") {
+      const text = event.text || "";
+      streamedText += text;
+      const bubble = ensureStreamBubble();
+      bubble.textContent = streamedText;
+      scrollToEnd();
+    } else if (event.type === "done") {
+      finalDone = event;
+    } else if (event.type === "error") {
+      const err = new Error(event.error || "Stream failed.");
+      err.evidence = latestEvidence;
+      throw err;
+    }
+  }
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      handleLine(line);
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    handleLine(buffer);
+  }
+
+  if (finalDone) {
+    renderAssistant(reply, {
+      ...finalDone,
+      evidence: finalDone.evidence?.length ? finalDone.evidence : latestEvidence,
+    });
+  } else if (streamedText) {
+    const evidenceByLabel = Object.fromEntries(latestEvidence.map((e) => [e.label, e]));
+    renderAssistant(reply, {
+      answer: streamedText,
+      ok: true,
+      model: serverProvider?.model || "stream",
+      latency_ms: 0,
+      citations: evaluateCitations(streamedText, evidenceByLabel),
+      evidence: latestEvidence,
+    });
+  }
 }
 
 async function ask(question) {
@@ -272,11 +372,19 @@ async function ask(question) {
   scrollToEnd();
 
   try {
+    const key = sessionStorage.getItem(KEY_STORAGE);
+    const useServerStream =
+      !key &&
+      serverProvider &&
+      serverProvider.provider !== "none" &&
+      serverProvider.provider !== "unreachable";
+
     const response = await fetch(`${API_BASE}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, stream: Boolean(useServerStream) }),
     });
+
     if (!response.ok) {
       throw new Error(
         response.status === 429
@@ -285,8 +393,24 @@ async function ask(question) {
       );
     }
 
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("application/x-ndjson")) {
+      try {
+        await consumeNdjsonStream(response, reply);
+      } catch (streamErr) {
+        renderAssistant(reply, {
+          answer: `Streaming interrupted (${streamErr.message}).`,
+          ok: false,
+          model: "error",
+          latency_ms: 0,
+          citations: { valid: [], hallucinated: [] },
+          evidence: Array.isArray(streamErr.evidence) ? streamErr.evidence : [],
+        });
+      }
+      return;
+    }
+
     const retrievalData = await response.json();
-    const key = sessionStorage.getItem(KEY_STORAGE);
 
     if (!key) {
       renderAssistant(reply, {
