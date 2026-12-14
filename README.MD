@@ -17,7 +17,7 @@ pip install -e .
 raglemetry
 ```
 
-Opens <http://localhost:8000>. By default in retrieval-only mode (`LLM_MODE=none`), the app returns ranked evidence and citations without server-side LLM calls. Paste an OpenRouter key in the UI (stored in browser `sessionStorage`) to send generation requests directly from your browser to OpenRouter without sending your key to the Raglemetry server. For local server-side generation via `/api/chat`, set `LLM_MODE=ollama` (with `OLLAMA_MODEL` and `OLLAMA_BASE_URL` as needed).
+Opens <http://localhost:8000>. By default in retrieval-only mode (`LLM_MODE=none`), the app returns ranked evidence and citations without server-side LLM calls. Paste an OpenRouter key in the UI (stored in browser `sessionStorage`) to stream generation requests directly from your browser to OpenRouter without sending your key to the Raglemetry server. For local server-side generation via `/api/chat`, set `LLM_MODE=ollama` (with `OLLAMA_MODEL` and `OLLAMA_BASE_URL` as needed), which streams NDJSON responses (`stream: true`) progressively to the UI.
 
 | Command | Does |
 | --- | --- |
@@ -39,7 +39,7 @@ Because the container footprint (~952.5 MiB measured under a 1 GB cap) exceeds f
 
 ## Status
 
-- `pytest` passes with the updated retrieval-only and client-side OpenRouter BYOK test suite.
+- `pytest` passes across the test suite, including `/api/chat` NDJSON streaming, citation checks, and retrieval-only / OpenRouter BYOK tests.
 - The retrieval benchmark (10 synthetic queries) gives Hit@5 100%, Hit@1 60%, and MRR 0.783. It measures retrieval only, on a small synthetic set.
 - The Docker image builds and runs. `/api/health` returns 200, and retrieval-only answers work inside the container.
 

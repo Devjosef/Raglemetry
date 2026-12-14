@@ -113,7 +113,7 @@ function evaluateCitations(text, evidenceByLabel) {
   };
 }
 
-async function generateWithOpenRouter(apiKey, question, evidence) {
+async function generateWithOpenRouter(apiKey, question, evidence, onDelta) {
   const start = performance.now();
   const response = await fetch(OPENROUTER_URL, {
     method: "POST",
@@ -124,6 +124,7 @@ async function generateWithOpenRouter(apiKey, question, evidence) {
     body: JSON.stringify({
       model: OPENROUTER_MODEL,
       temperature: 0.1,
+      stream: true,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: buildUserPrompt(question, evidence) },
@@ -138,8 +139,76 @@ async function generateWithOpenRouter(apiKey, question, evidence) {
     );
   }
 
-  const payload = await response.json();
-  const answer = payload?.choices?.[0]?.message?.content?.trim();
+  const contentType = response.headers.get("content-type") || "";
+  let fullText = "";
+  let resolvedModel = OPENROUTER_MODEL;
+
+  if (!contentType.includes("text/event-stream") || !response.body?.getReader) {
+    const payload = await response.json();
+    resolvedModel = payload?.model || OPENROUTER_MODEL;
+    fullText = payload?.choices?.[0]?.message?.content?.trim() || "";
+    if (fullText && typeof onDelta === "function") {
+      onDelta(fullText);
+    }
+  } else {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finished = false;
+
+    function processSseLine(rawLine) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(":")) return;
+      if (!line.startsWith("data:")) return;
+
+      const dataStr = line.slice(5).trim();
+      if (!dataStr) return;
+      if (dataStr === "[DONE]") {
+        finished = true;
+        return;
+      }
+
+      const chunk = JSON.parse(dataStr);
+      if (chunk?.model) {
+        resolvedModel = chunk.model;
+      }
+      if (chunk?.error?.message) {
+        throw new Error(chunk.error.message);
+      }
+
+      const delta = chunk?.choices?.[0]?.delta?.content;
+      if (typeof delta === "string" && delta.length > 0) {
+        fullText += delta;
+        if (typeof onDelta === "function") {
+          onDelta(fullText);
+        }
+      }
+    }
+
+    while (!finished) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        processSseLine(line);
+        if (finished) break;
+      }
+    }
+
+    if (!finished) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split("\n")) {
+          processSseLine(line);
+          if (finished) break;
+        }
+      }
+    }
+  }
+
+  const answer = fullText.trim();
   if (!answer) {
     throw new Error("OpenRouter returned an empty response.");
   }
@@ -150,7 +219,7 @@ async function generateWithOpenRouter(apiKey, question, evidence) {
   return {
     answer,
     ok: true,
-    model: payload?.model || OPENROUTER_MODEL,
+    model: resolvedModel,
     latency_ms: Math.round(performance.now() - start),
     citations,
     evidence,
@@ -422,8 +491,23 @@ async function ask(question) {
       return;
     }
 
+    let liveBubble = null;
     try {
-      const generated = await generateWithOpenRouter(key, question, retrievalData.evidence);
+      const generated = await generateWithOpenRouter(
+        key,
+        question,
+        retrievalData.evidence,
+        (currentText) => {
+          if (!liveBubble) {
+            reply.replaceChildren();
+            reply.classList.remove("notice", "failed");
+            liveBubble = el("div", "bubble", "");
+            reply.appendChild(liveBubble);
+          }
+          liveBubble.textContent = currentText;
+          scrollToEnd();
+        }
+      );
       renderAssistant(reply, generated);
     } catch (genError) {
       renderAssistant(reply, {
