@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import List
-from raglemetry.types import RetrievalResult, CitationReport
+
+from raglemetry.types import CitationReport, RetrievalResult
 
 
 @dataclass
@@ -33,11 +34,11 @@ def evaluate_retrieval(
     citation_report: CitationReport
 ) -> RetrievalMetrics:
     retrieved_ids = retrieval_result.ids
-    
+
     hit_at_1 = compute_hit_at_k(gold_ids, retrieved_ids, k=1)
     hit_at_5 = compute_hit_at_k(gold_ids, retrieved_ids, k=5)
     mrr = compute_mrr(gold_ids, retrieved_ids)
-    
+
     return RetrievalMetrics(
         query_id="",
         hit_at_1=hit_at_1,
@@ -59,7 +60,7 @@ class EvaluationResults:
     mean_mrr: float
     citation_precision: float
     per_query_metrics: List[RetrievalMetrics]
-    
+
     def summary(self) -> str:
         return "\n".join([
             f"Queries: {self.total_queries}",
@@ -80,14 +81,14 @@ def aggregate_metrics(metrics_list: List[RetrievalMetrics]) -> EvaluationResults
             citation_precision=0.0,
             per_query_metrics=[]
         )
-    
+
     hit_at_1_count = sum(1 for m in metrics_list if m.hit_at_1)
     hit_at_5_count = sum(1 for m in metrics_list if m.hit_at_5)
     total_mrr = sum(m.mrr for m in metrics_list)
     total_cit_prec = sum(m.citation_precision for m in metrics_list)
-    
+
     n = len(metrics_list)
-    
+
     return EvaluationResults(
         total_queries=n,
         hit_at_1_rate=hit_at_1_count / n,

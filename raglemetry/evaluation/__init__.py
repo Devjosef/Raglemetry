@@ -1,9 +1,9 @@
-from raglemetry.evaluation.dataset import load_evaluation_dataset, EvalQuery
+from raglemetry.evaluation.dataset import EvalQuery, load_evaluation_dataset
 from raglemetry.evaluation.metrics import (
-    RetrievalMetrics,
     EvaluationResults,
+    RetrievalMetrics,
+    aggregate_metrics,
     evaluate_retrieval,
-    aggregate_metrics
 )
 
 __all__ = [
