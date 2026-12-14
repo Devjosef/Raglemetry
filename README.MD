@@ -35,7 +35,7 @@ docker run --rm -e LLM_MODE=none -p 8000:8000 raglemetry
 
 The image uses CPU-only PyTorch and has the embedding model baked in, so it starts without downloading anything. It is 2.65 GB on disk (616 MB compressed). Memory use is about 941 MiB when idle, measured on Docker Desktop, so plan for a host or container with at least 1 to 2 GB of RAM.
 
-For standalone public deployment on Northflank, run with `LLM_MODE=none`, no server-side `OPENROUTER_API_KEY`, per-IP rate limiting enabled on `/api/chat`, and port 8000 (`${PORT:-8000}`).
+Because the container footprint (~952.5 MiB measured under a 1 GB cap) exceeds free-tier memory limits such as Northflank's 512 MB plan, Raglemetry is not hosted as a live free-tier demo—see the portfolio showcase video for a walkthrough, or pull and run the Docker image locally (`LLM_MODE=none`, no server-side `OPENROUTER_API_KEY`, port 8000).
 
 ## Status
 
