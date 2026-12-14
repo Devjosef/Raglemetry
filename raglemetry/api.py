@@ -1,13 +1,14 @@
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from typing import List, Optional
+import time
+from typing import Deque, Dict, List, Optional
 
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from raglemetry.config import CORS_ORIGINS, PROJECT_ROOT
-from raglemetry.generation.openrouter import OpenRouterProvider
 from raglemetry.pipeline import RAGPipeline
 
 WEB_DIR = PROJECT_ROOT / "web"
@@ -20,6 +21,33 @@ DOC_PAGES = [
     ("running-it", "running-it.md"),
 ]
 NO_ANSWER_MODELS = {"error", "retrieval-only"}
+
+# Per-IP rate limit for /api/chat (requests per window_seconds)
+RATE_LIMIT_MAX_REQUESTS = 20
+RATE_LIMIT_WINDOW_SECONDS = 60
+
+
+class RateLimiter:
+    def __init__(self, max_requests: int, window_seconds: int):
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: Dict[str, Deque[float]] = defaultdict(deque)
+
+    def check(self, key: str) -> None:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        q = self._hits[key]
+        while q and q[0] <= cutoff:
+            q.popleft()
+        if len(q) >= self.max_requests:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Please wait a moment and try again.",
+            )
+        q.append(now)
+
+
+chat_limiter = RateLimiter(RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECONDS)
 
 
 class RevalidatingStaticFiles(StaticFiles):
@@ -68,6 +96,14 @@ class DocPage(BaseModel):
     file: str
 
 
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        # Leftmost IP is the original client when behind a trusted reverse proxy
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.pipeline = RAGPipeline()
@@ -87,7 +123,7 @@ if CORS_ORIGINS:
         CORSMiddleware,
         allow_origins=CORS_ORIGINS,
         allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", "X-OpenRouter-Key"],
+        allow_headers=["Content-Type"],
     )
 
 
@@ -96,7 +132,10 @@ def health() -> HealthResponse:
     provider = app.state.pipeline.provider
     if provider is None:
         return HealthResponse(provider="none", model=None)
-    return HealthResponse(provider=type(provider).__name__.removesuffix("Provider").lower(), model=provider.model)
+    return HealthResponse(
+        provider=type(provider).__name__.removesuffix("Provider").lower(),
+        model=provider.model,
+    )
 
 
 @app.get("/api/docs", response_model=List[DocPage])
@@ -113,12 +152,9 @@ def docs_index() -> List[DocPage]:
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-def chat(
-    request: ChatRequest,
-    x_openrouter_key: Optional[str] = Header(default=None, max_length=256),
-) -> ChatResponse:
-    provider = OpenRouterProvider(api_key=x_openrouter_key.strip()) if x_openrouter_key and x_openrouter_key.strip() else None
-    result = app.state.pipeline.query(request.question.strip(), provider=provider)
+def chat(request_data: ChatRequest, request: Request) -> ChatResponse:
+    chat_limiter.check(_client_ip(request))
+    result = app.state.pipeline.query(request_data.question.strip())
 
     evidence = [
         EvidenceItem(

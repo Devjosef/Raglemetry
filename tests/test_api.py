@@ -16,6 +16,7 @@ class StubProvider(LLMProvider):
 
 def make_client(monkeypatch, provider):
     monkeypatch.setattr("raglemetry.pipeline.get_provider", lambda: provider)
+    api.chat_limiter._hits.clear()
     return TestClient(api.app)
 
 
@@ -38,6 +39,7 @@ def test_chat_without_provider_is_not_ok(monkeypatch):
         health = client.get("/api/health").json()
 
     assert data["ok"] is False
+    assert data["model"] == "retrieval-only"
     assert data["evidence"]
     assert health == {"provider": "none", "model": None}
 
@@ -48,25 +50,28 @@ def test_chat_rejects_empty_and_oversized_questions(monkeypatch):
         assert client.post("/api/chat", json={"question": "x" * 1001}).status_code == 422
 
 
-def test_request_key_selects_openrouter_provider(monkeypatch):
-    used = {}
-
-    class FakeOpenRouter(StubProvider):
-        def __init__(self, api_key):
-            used["key"] = api_key
-            self.model = "openrouter-model"
-
-    monkeypatch.setattr(api, "OpenRouterProvider", FakeOpenRouter)
+def test_request_key_header_is_not_forwarded_server_side(monkeypatch):
     with make_client(monkeypatch, None) as client:
-        data = client.post(
+        response = client.post(
             "/api/chat",
             json={"question": "database connection pool"},
-            headers={"X-OpenRouter-Key": " sk-or-test "},
-        ).json()
+            headers={"X-OpenRouter-Key": "sk-or-test"},
+        )
 
-    assert used["key"] == "sk-or-test"
-    assert data["model"] == "openrouter-model"
-    assert data["ok"] is True
+    data = response.json()
+    assert response.status_code == 200
+    assert data["model"] == "retrieval-only"
+    assert data["ok"] is False
+
+
+def test_chat_enforces_per_ip_rate_limit(monkeypatch):
+    monkeypatch.setattr(api.chat_limiter, "max_requests", 2)
+    with make_client(monkeypatch, None) as client:
+        assert client.post("/api/chat", json={"question": "q1"}).status_code == 200
+        assert client.post("/api/chat", json={"question": "q2"}).status_code == 200
+        limited = client.post("/api/chat", json={"question": "q3"})
+
+    assert limited.status_code == 429
 
 
 def test_docs_index_follows_the_explicit_order_and_serves_markdown():

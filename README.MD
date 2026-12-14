@@ -1,6 +1,6 @@
 # Raglemetry
 
-Local RAG prototype for incident diagnosis. Retrieval works out of the box; an optional Ollama or OpenRouter key enables generation.
+Incident diagnosis RAG service with hybrid retrieval out of the box and optional browser-side OpenRouter BYOK.
 
 ![Raglemetry answering an incident question with cited evidence](docs/prompt-answer-reasons.png)
 
@@ -17,27 +17,29 @@ pip install -e .
 raglemetry
 ```
 
-Opens http://localhost:8000. With Ollama installed, the first run pulls Mistral and answers are written by the model. Without it, the app runs in retrieval-only mode and shows the matching evidence. Paste an OpenRouter key in the page to get written answers without Ollama.
+Opens <http://localhost:8000>. By default in retrieval-only mode (`LLM_MODE=none`), the app returns ranked evidence and citations without server-side LLM calls. Paste an OpenRouter key in the UI (stored in browser `sessionStorage`) to send generation requests directly from your browser to OpenRouter without sending your key to the Raglemetry server.
 
 | Command | Does |
-|---|---|
+| --- | --- |
 | `raglemetry` | start everything |
 | `raglemetry ingest` | build a corpus from your own data |
-| `raglemetry test` | run the tests |
+| `pytest` | run the tests |
 | `raglemetry eval` | run the retrieval benchmark |
 
 ## Run with Docker
 
 ```bash
 docker build -t raglemetry .
-docker run --rm -p 8000:8000 raglemetry
+docker run --rm -e LLM_MODE=none -p 8000:8000 raglemetry
 ```
 
-The image uses CPU-only PyTorch and has the embedding model baked in, so it starts without downloading anything. It is 2.65 GB on disk (616 MB compressed). Memory use is about 941 MiB when idle, measured on Docker Desktop, so plan for a host with at least 1 to 2 GB.
+The image uses CPU-only PyTorch and has the embedding model baked in, so it starts without downloading anything. It is 2.65 GB on disk (616 MB compressed). Memory use is about 941 MiB when idle, measured on Docker Desktop, so plan for a host or container with at least 1 to 2 GB of RAM.
+
+For standalone public deployment on Northflank, run with `LLM_MODE=none`, no server-side `OPENROUTER_API_KEY`, per-IP rate limiting enabled on `/api/chat`, and port 8000 (`${PORT:-8000}`).
 
 ## Status
 
-- `raglemetry test` runs 31 tests, all passing at the time of writing.
+- `pytest` passes with the updated retrieval-only and client-side OpenRouter BYOK test suite.
 - The retrieval benchmark (10 synthetic queries) gives Hit@5 100%, Hit@1 60%, and MRR 0.783. It measures retrieval only, on a small synthetic set.
 - The Docker image builds and runs. `/api/health` returns 200, and retrieval-only answers work inside the container.
 
@@ -45,12 +47,12 @@ The image uses CPU-only PyTorch and has the embedding model baked in, so it star
 
 - Citation checks confirm that a cited source was retrieved. They do not confirm the source supports the claim.
 - Each question stands alone. There is no conversation memory, by design.
-- Small local models can answer questions that are not about the evidence. The prompt includes the current UTC date, supplied by the server and not citable, so date questions get a sensible answer, and such answers are flagged as having no citations.
+- OpenRouter API keys entered in the UI are kept in `sessionStorage` for the current browser tab and called directly from the client; if no key is set, the app stays in retrieval-only mode.
 
 ## Documentation
 
-The notes are in [docs/](docs/) and are served by the running app at `/docs.html`.
+The notes are in [`docs/`](docs/) and are served by the running app at `/docs.html`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [`LICENSE`](LICENSE).

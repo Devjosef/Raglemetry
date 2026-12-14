@@ -1,13 +1,19 @@
 const API_BASE = window.RAGLEMETRY_API || "";
 const KEY_STORAGE = "raglemetry_openrouter_key";
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_MODEL = "openai/gpt-4o-mini";
 const SUGGESTIONS = [
   "Why did requests time out waiting for database connections?",
   "What changed before the CPU spike in the cache layer?",
   "Which database events are related to the slow queries?",
 ];
-const RETRIEVAL_ONLY_BADGE = "Retrieval-only mode \u2014 add an Ollama or OpenRouter key for an AI answer";
+const RETRIEVAL_ONLY_BADGE = "Retrieval-only mode \u2014 add an OpenRouter key for an AI answer";
 const RETRIEVAL_ONLY_NOTICE =
-  "Retrieval-only mode. These are the most relevant pieces of evidence for your question. Add an Ollama or OpenRouter key for a written answer.";
+  "Retrieval-only mode. These are the most relevant pieces of evidence for your question. Add an OpenRouter key for a written answer.";
+
+const SYSTEM_PROMPT = `Answer using only the supplied evidence. You are given the current UTC date for reference, though the evidence corpus may contain historical records. Pay close attention to each evidence item's Timestamp when establishing sequence or causality—do not treat a change dated before an incident as caused by it, and note if a fix predates a later error.
+
+Cite every factual claim—including timestamps, date ranges, or clarifications—with its evidence ID in square brackets, one ID per pair of brackets, for example [evidence_1][evidence_3]. Never omit citations, never cite without brackets, and never group IDs inside one pair of brackets. If the evidence is insufficient, say so.`;
 
 let serverProvider = null;
 
@@ -60,6 +66,95 @@ function addMessage(role) {
   return item;
 }
 
+function buildUserPrompt(question, evidence) {
+  const nowUtc = new Date().toISOString();
+  const blocks = evidence.map((item) => {
+    return [
+      `[${item.label}] (Type: ${item.source_type})`,
+      `Timestamp: ${item.timestamp}`,
+      "Content:",
+      item.content,
+      "-".repeat(50),
+    ].join("\n");
+  });
+
+  return [
+    `CURRENT DATE (UTC): ${nowUtc}`,
+    "",
+    "EVIDENCE:",
+    "=".repeat(50),
+    ...blocks,
+    "",
+    "QUESTION:",
+    question,
+    "",
+    "ANSWER:",
+  ].join("\n");
+}
+
+function evaluateCitations(text, evidenceByLabel) {
+  const validSet = new Set();
+  const hallucinatedSet = new Set();
+  const pattern = /\bevidence_(\d+)\b/gi;
+  let match;
+
+  while ((match = pattern.exec(text)) !== null) {
+    const label = `evidence_${match[1].toLowerCase()}`;
+    if (Object.prototype.hasOwnProperty.call(evidenceByLabel, label)) {
+      validSet.add(label);
+    } else {
+      hallucinatedSet.add(label);
+    }
+  }
+
+  return {
+    valid: Array.from(validSet).sort(),
+    hallucinated: Array.from(hallucinatedSet).sort(),
+  };
+}
+
+async function generateWithOpenRouter(apiKey, question, evidence) {
+  const start = performance.now();
+  const response = await fetch(OPENROUTER_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: OPENROUTER_MODEL,
+      temperature: 0.1,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: buildUserPrompt(question, evidence) },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(`OpenRouter returned ${response.status}${errText ? `: ${errText.slice(0, 160)}` : "."}`);
+  }
+
+  const payload = await response.json();
+  const answer = payload?.choices?.[0]?.message?.content?.trim();
+  if (!answer) {
+    throw new Error("OpenRouter returned an empty response.");
+  }
+
+  const evidenceByLabel = Object.fromEntries(evidence.map((e) => [e.label, e]));
+  const citations = evaluateCitations(answer, evidenceByLabel);
+
+  return {
+    answer,
+    ok: true,
+    model: payload?.model || OPENROUTER_MODEL,
+    latency_ms: Math.round(performance.now() - start),
+    citations,
+    evidence,
+  };
+}
+
 function renderAnswer(container, answer, citations, evidenceByLabel, sourceNodes) {
   const valid = new Set(citations.valid);
   const pattern = /(?:\[\s*)?\b(evidence_\d+)\b(?:\s*\])?/gi;
@@ -105,7 +200,10 @@ function renderSources(evidence) {
     const source = el("details", "source");
     source.dataset.type = item.source_type;
     const summary = el("summary", "");
-    summary.append(el("span", "tag", SOURCE_LABELS[item.source_type] || item.source_type), `${index + 1}. ${item.summary}`);
+    summary.append(
+      el("span", "tag", SOURCE_LABELS[item.source_type] || item.source_type),
+      `${index + 1}. ${item.summary}`
+    );
     source.appendChild(summary);
     source.appendChild(
       el("div", "detail", `${item.id} | ${item.source_type} | ${item.timestamp} | score ${item.score.toFixed(3)}`)
@@ -173,18 +271,44 @@ async function ask(question) {
   showTyping(reply);
   scrollToEnd();
 
-  const headers = { "Content-Type": "application/json" };
-  const key = sessionStorage.getItem(KEY_STORAGE);
-  if (key) headers["X-OpenRouter-Key"] = key;
-
   try {
     const response = await fetch(`${API_BASE}/api/chat`, {
       method: "POST",
-      headers,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question }),
     });
-    if (!response.ok) throw new Error(`The server returned ${response.status}.`);
-    renderAssistant(reply, await response.json());
+    if (!response.ok) {
+      throw new Error(
+        response.status === 429
+          ? "Rate limit reached (429). Please wait a moment and try again."
+          : `The server returned ${response.status}.`
+      );
+    }
+
+    const retrievalData = await response.json();
+    const key = sessionStorage.getItem(KEY_STORAGE);
+
+    if (!key) {
+      renderAssistant(reply, {
+        ...retrievalData,
+        ok: false,
+        model: "retrieval-only",
+        answer: RETRIEVAL_ONLY_NOTICE,
+      });
+      return;
+    }
+
+    try {
+      const generated = await generateWithOpenRouter(key, question, retrievalData.evidence);
+      renderAssistant(reply, generated);
+    } catch (genError) {
+      renderAssistant(reply, {
+        ...retrievalData,
+        ok: false,
+        model: "error",
+        answer: `OpenRouter generation failed (${genError.message}). Showing retrieved evidence only.`,
+      });
+    }
   } catch (error) {
     reply.replaceChildren();
     reply.classList.add("failed");
