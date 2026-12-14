@@ -17,7 +17,7 @@ pip install -e .
 raglemetry
 ```
 
-Opens <http://localhost:8000>. By default in retrieval-only mode (`LLM_MODE=none`), the app returns ranked evidence and citations without server-side LLM calls. Paste an OpenRouter key in the UI (stored in browser `sessionStorage`) to send generation requests directly from your browser to OpenRouter without sending your key to the Raglemetry server.
+Opens <http://localhost:8000>. By default in retrieval-only mode (`LLM_MODE=none`), the app returns ranked evidence and citations without server-side LLM calls. Paste an OpenRouter key in the UI (stored in browser `sessionStorage`) to send generation requests directly from your browser to OpenRouter without sending your key to the Raglemetry server. For local server-side generation via `/api/chat`, set `LLM_MODE=ollama` (with `OLLAMA_MODEL` and `OLLAMA_BASE_URL` as needed).
 
 | Command | Does |
 | --- | --- |
