@@ -33,12 +33,15 @@ CORS_ORIGINS = [o.strip() for o in os.getenv("RAGLEMETRY_CORS_ORIGINS", "").spli
 
 
 def get_llm_provider() -> Literal["openrouter", "ollama", "none"]:
-    if LLM_MODE != "auto":
-        if LLM_MODE in ("openrouter", "ollama", "none"):
-            return LLM_MODE
-        raise ValueError(f"Invalid LLM_MODE: {LLM_MODE}")
+    mode = os.getenv("LLM_MODE", LLM_MODE)
+    api_key = os.getenv("OPENROUTER_API_KEY", OPENROUTER_API_KEY)
 
-    if OPENROUTER_API_KEY:
+    if mode != "auto":
+        if mode in ("openrouter", "ollama", "none"):
+            return mode
+        raise ValueError(f"Invalid LLM_MODE: {mode}")
+
+    if api_key:
         return "openrouter"
 
     return "none"

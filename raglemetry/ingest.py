@@ -14,7 +14,7 @@ from raglemetry.types import EvidenceDoc
 MAX_CONTENT_CHARS = 1500
 LOG_CHUNK_LINES = 20
 MAX_LOG_LINES = 10000
-MAX_LINE_CHARS = 300
+MAX_LINE_CHARS = 1000
 METRIC_CHUNK_ROWS = 15
 MAX_METRIC_ROWS = 5000
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -31,6 +31,7 @@ TIMESTAMP_PATTERN = re.compile(
 )
 ERROR_PATTERN = re.compile(r"\b(FATAL|CRITICAL|ERROR|Traceback|Exception)\b")
 WARN_PATTERN = re.compile(r"\bWARN(?:ING)?\b")
+CONTINUATION_PATTERN = re.compile(r"^(?:\s+|\.{3}\s+\d+\s+more|Caused by:)")
 
 SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[REDACTED]"),
@@ -114,6 +115,16 @@ def _read_text(path: Path) -> str:
 def _chunks(items: list, size: int) -> Iterator[list]:
     for start in range(0, len(items), size):
         yield items[start:start + size]
+
+
+def _group_log_entries(lines: List[str]) -> List[str]:
+    entries: List[str] = []
+    for line in lines:
+        if CONTINUATION_PATTERN.match(line) and entries:
+            entries[-1] = f"{entries[-1]}\n{line}"
+        else:
+            entries.append(line)
+    return entries
 
 
 def _split_markdown(text: str) -> List[str]:
@@ -232,9 +243,10 @@ class Ingestor:
     def logs(self, path: Path):
         for file, rel in _walk(path, LOG_SUFFIXES):
             lines = [line[:MAX_LINE_CHARS] for line in _read_text(file).splitlines()][-MAX_LOG_LINES:]
+            entries = _group_log_entries(lines)
             fallback = _file_time(file)
 
-            for number, chunk in enumerate(_chunks(lines, LOG_CHUNK_LINES), 1):
+            for number, chunk in enumerate(_chunks(entries, LOG_CHUNK_LINES), 1):
                 text = "\n".join(chunk)
                 found = TIMESTAMP_PATTERN.search(text)
                 timestamp = (_parse_timestamp(found.group(0)) if found else None) or fallback
