@@ -200,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     up = commands.add_parser("up", help="start Ollama, the model, the API, and the chat page (default)")
-    up.add_argument("--port", type=int, default=8000)
+    up.add_argument("--port", type=int, default=8001)
     up.add_argument("--model", help=f"Ollama model (default: {DEFAULT_MODEL})")
     up.add_argument("--corpus", help="corpus file written by raglemetry ingest")
     up.add_argument("--no-ollama", action="store_true", help="do not start or use Ollama")
