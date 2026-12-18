@@ -5,6 +5,6 @@ rank-bm25
 fastapi
 uvicorn
 python-dotenv
-pytest
 httpx
-sentence-transformers>=3.0,<7
+onnxruntime
+tokenizers>=0.20.0,<0.22.0

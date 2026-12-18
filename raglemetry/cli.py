@@ -138,7 +138,7 @@ def cmd_test(args) -> int:
 
 
 def cmd_eval(args) -> int:
-    from raglemetry.evaluation.benchmark import run_benchmark
+    from raglemetry.evaluation.runner import run_benchmark
 
     run_benchmark()
     return 0
