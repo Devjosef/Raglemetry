@@ -39,9 +39,9 @@ For local server-side generation via `/api/chat`, set `LLM_MODE=ollama` (with `O
 
 The repository includes [.github/workflows/triage.yml](.github/workflows/triage.yml) for automated incident triage on `workflow_dispatch` and `push` to `main` (no `pull_request_target` or fork PR secret exposure).
 
-- **Scrubbing & ingest gate:** Collects the last 20 commits without author names/emails, redacts bearer/basic headers, JWTs, AWS `AKIA` keys, `key=value` secrets, emails, query strings, and `.internal`/`.corp`/`.local`/`.lan` hostnames, and refuses to ingest an empty corpus.
-- **Key & fallback handling:** Uses `secrets.OPENROUTER_API_KEY` in `openrouter` mode when configured, or falls back to `LLM_MODE=none`. On `401`, `403`, `429`, `5xx`, network/timeout errors, or invalid JSON, it restarts the container with `LLM_MODE=none`, re-ingests from the persisted `raglemetry-corpus` volume (`/app/incident-corpus`), and retries `/api/chat`.
-- **Non-blocking reporting:** Emits `::warning::` annotations for `HALT`, `unknown_ids`, uncited sentences, verification warnings, and `verification.ok=false`, writes the summary to `$GITHUB_STEP_SUMMARY`, uploads `raglemetry-triage-report` (`/tmp/triage_report.md`), and cleans up the container and volume.
+- **Scrubbing & ingest gate:** Collects the last 20 commits without author names/emails, redacts bearer/basic headers, JWTs, AWS `AKIA` keys, `key=value` secrets, emails, query strings, and `.internal`/`.corp`/`.local`/`.lan` hostnames, persists the corpus in `raglemetry-corpus` and ingested output in `raglemetry-ingested` (`/app/data/ingested/corpus.yaml`), and refuses to ingest an empty corpus.
+- **Key & fallback handling:** Uses `secrets.OPENROUTER_API_KEY` in `openrouter` mode when configured, or falls back to `LLM_MODE=none`. On `401`, `403`, `429`, `5xx`, network/timeout errors, or invalid JSON, it restarts the container with `LLM_MODE=none` against the persisted `raglemetry-ingested` volume (without re-ingesting during the fallback restart) and retries `/api/chat`.
+- **Non-blocking reporting:** Emits `::warning::` annotations for `HALT`, `unknown_ids`, uncited sentences, verification warnings, and `verification.ok=false`, writes the summary to `$GITHUB_STEP_SUMMARY`, uploads `raglemetry-triage-report` (`/tmp/triage_report.md`), and cleans up the `raglemetry-corpus` and `raglemetry-ingested` volumes along with the container.
 
 ## Run with Docker
 
@@ -50,9 +50,11 @@ docker build -t raglemetry .
 docker run --rm -e LLM_MODE=none -p 8000:8000 raglemetry
 ```
 
-Embeddings run via ONNX Runtime (`onnxruntime`) with the embedding model baked in. The container starts without downloading anything or pulling full PyTorch. Re-measure image size and idle/capped RAM usage after updating the Dockerfile if you still quote exact numbers.
 
-The earlier container footprint (~952.5 MiB measured under a 1 GB cap) exceeded free-tier memory limits such as Northflank's 512 MB plan. Raglemetry is therefore not hosted as a live free-tier demo. See the portfolio showcase video for a walkthrough, or pull and run the Docker image locally (`LLM_MODE=none`, no server-side `OPENROUTER_API_KEY`, port 8000).
+
+Embeddings run via ONNX Runtime (`onnxruntime`) with the embedding model baked into `/app/models` (~87 MB `model.onnx`, driving most of the 95.5 MB `COPY . .` layer). The container starts without downloading anything or pulling full PyTorch.
+
+Current measured footprint (`raglemetry:latest` is **701 MB**, `onnx` tag **696 MB**; runtime RAM under a 1 GiB cap with `LLM_MODE=none` is **~309 MiB** idle and **~309.6 MiB** after a `/api/chat` retrieval query). It is still treated as a public engineering showcase rather than a hosted free-tier SaaS demo—pull and run locally (`LLM_MODE=none`, BYOK OpenRouter key in browser `sessionStorage`, port 8000), and verify a `512m` memory cap before claiming free-tier compatibility.
 
 ## Status
 
