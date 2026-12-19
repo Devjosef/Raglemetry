@@ -11,11 +11,16 @@ const RETRIEVAL_ONLY_BADGE = "Retrieval-only mode \u2014 add an OpenRouter key f
 const RETRIEVAL_ONLY_NOTICE =
   "Retrieval-only mode. These are the most relevant pieces of evidence for your question. Add an OpenRouter key for a written answer.";
 
-const SYSTEM_PROMPT = `Answer using only the supplied evidence. You are given the current UTC date for reference, though the evidence corpus may contain historical records. Pay close attention to each evidence item's Timestamp when establishing sequence or causality—do not treat a change dated before an incident as caused by it, and note if a fix predates a later error.
+const FALLBACK_SYSTEM_PROMPT = `Answer using only the supplied evidence. You are given the current UTC date for reference; historical records may precede it.
 
-Cite every factual claim—including timestamps, date ranges, or clarifications—with its evidence ID in square brackets, one ID per pair of brackets, for example [evidence_1][evidence_3]. Never omit citations, never cite without brackets, and never group IDs inside one pair of brackets. If the evidence is insufficient, say so.`;
+Closed-loop rules:
+1. Respect timestamps and causality: do not credit a Revert commit with introducing the original change, and state if the reverted commit is missing.
+2. For "why" or root-cause questions, include the underlying triggering query, scan, or stacktrace from the evidence when present, without guessing.
+3. Place [evidence_N] immediately BEFORE the closing period of EVERY sentence (e.g., "Pool saturated [evidence_1]."). Never group IDs inside one bracket pair and never defer citations to the end of a paragraph.
+4. If evidence is insufficient or contradictory, output HALT: <named uncertainty> and do not guess.`;
 
 let serverProvider = null;
+let cachedSystemPrompt = null;
 
 const SOURCE_LABELS = {
   application_log: "log",
@@ -66,6 +71,33 @@ function addMessage(role) {
   return item;
 }
 
+async function getSystemPrompt() {
+  if (cachedSystemPrompt) return cachedSystemPrompt;
+  try {
+    const response = await fetch(`${API_BASE}/api/system-prompt`);
+    if (response.ok) {
+      const data = await response.json();
+      if (typeof data?.system_prompt === "string" && data.system_prompt.trim()) {
+        cachedSystemPrompt = data.system_prompt;
+        return cachedSystemPrompt;
+      }
+    }
+  } catch {
+    // Fall back to local prompt if backend is unreachable
+  }
+  cachedSystemPrompt = FALLBACK_SYSTEM_PROMPT;
+  return cachedSystemPrompt;
+}
+
+function buildEvidenceMap(evidence) {
+  const map = {};
+  (Array.isArray(evidence) ? evidence : []).forEach((item, index) => {
+    const key = item.label || `evidence_${index + 1}`;
+    map[key] = item.id || key;
+  });
+  return map;
+}
+
 function buildUserPrompt(question, evidence) {
   const nowUtc = new Date().toISOString();
   const blocks = evidence.map((item) => {
@@ -113,8 +145,72 @@ function evaluateCitations(text, evidenceByLabel) {
   };
 }
 
+async function verifyResponse(answer, evidence, query) {
+  const evidenceMap = buildEvidenceMap(evidence);
+  const evidenceByLabel = Object.fromEntries(
+    (Array.isArray(evidence) ? evidence : []).map((e) => [e.label, e])
+  );
+  const fallbackCitations = evaluateCitations(answer, evidenceByLabel);
+  const evidenceDocs = (Array.isArray(evidence) ? evidence : []).map((item, index) => ({
+    id: item.id || item.label || `evidence_${index + 1}`,
+    source_type: item.source_type || "application_log",
+    timestamp: item.timestamp || "",
+    content: item.content || "",
+    metadata: {},
+  }));
+
+  try {
+    const response = await fetch(`${API_BASE}/api/verify-response`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        answer,
+        evidence_map: evidenceMap,
+        query: query || null,
+        evidence_docs: evidenceDocs,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`Verify returned ${response.status}`);
+    }
+    const verified = await response.json();
+    const unknownIds = Array.isArray(verified.unknown_ids) ? verified.unknown_ids : [];
+    const warnings = Array.isArray(verified.warnings) ? verified.warnings : [];
+    const verifiedText = typeof verified.text === "string" ? verified.text : answer;
+    const citations = evaluateCitations(verifiedText, evidenceByLabel);
+
+    unknownIds.forEach((id) => {
+      if (!citations.hallucinated.includes(id)) {
+        citations.hallucinated.push(id);
+      }
+    });
+    citations.hallucinated.sort();
+
+    return {
+      text: verifiedText,
+      ok: Boolean(verified.ok),
+      citations,
+      warnings,
+      unknown_ids: unknownIds,
+      missing_citation_sentences: Array.isArray(verified.missing_citation_sentences)
+        ? verified.missing_citation_sentences
+        : [],
+    };
+  } catch (err) {
+    return {
+      text: answer,
+      ok: fallbackCitations.hallucinated.length === 0,
+      citations: fallbackCitations,
+      warnings: [`Verification fallback: ${err.message}`],
+      unknown_ids: fallbackCitations.hallucinated,
+      missing_citation_sentences: [],
+    };
+  }
+}
+
 async function generateWithOpenRouter(apiKey, question, evidence, onDelta) {
   const start = performance.now();
+  const systemPrompt = await getSystemPrompt();
   const response = await fetch(OPENROUTER_URL, {
     method: "POST",
     headers: {
@@ -126,7 +222,7 @@ async function generateWithOpenRouter(apiKey, question, evidence, onDelta) {
       temperature: 0.1,
       stream: true,
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
+        { role: "system", content: systemPrompt },
         { role: "user", content: buildUserPrompt(question, evidence) },
       ],
     }),
@@ -208,20 +304,22 @@ async function generateWithOpenRouter(apiKey, question, evidence, onDelta) {
     }
   }
 
-  const answer = fullText.trim();
-  if (!answer) {
+  const rawAnswer = fullText.trim();
+  if (!rawAnswer) {
     throw new Error("OpenRouter returned an empty response.");
   }
 
-  const evidenceByLabel = Object.fromEntries(evidence.map((e) => [e.label, e]));
-  const citations = evaluateCitations(answer, evidenceByLabel);
+  const verified = await verifyResponse(rawAnswer, evidence, question);
 
   return {
-    answer,
-    ok: true,
+    answer: verified.text,
+    ok: verified.ok,
     model: resolvedModel,
     latency_ms: Math.round(performance.now() - start),
-    citations,
+    citations: verified.citations,
+    warnings: verified.warnings,
+    unknown_ids: verified.unknown_ids,
+    missing_citation_sentences: verified.missing_citation_sentences,
     evidence,
   };
 }
@@ -295,8 +393,12 @@ function renderAssistant(item, data) {
   item.replaceChildren();
   item.classList.remove("notice", "failed");
   const retrievalOnly = data.model === "retrieval-only";
+  const answerText = (data.answer || "").trim();
+  const isHalt = /\bHALT\s*:/i.test(answerText);
+
   if (retrievalOnly) item.classList.add("notice");
-  else if (!data.ok) item.classList.add("failed");
+  else if (!data.ok && !isHalt) item.classList.add("failed");
+  else if (isHalt) item.classList.add("notice");
 
   const bubble = el("div", "bubble");
   const evidenceList = Array.isArray(data.evidence) ? data.evidence : [];
@@ -306,16 +408,16 @@ function renderAssistant(item, data) {
   if (retrievalOnly) {
     bubble.textContent = RETRIEVAL_ONLY_NOTICE;
     wrapper.open = true;
-  } else if (data.ok) {
+  } else if (data.ok || isHalt) {
     renderAnswer(
       bubble,
-      (data.answer || "").trim(),
+      answerText,
       data.citations || { valid: [], hallucinated: [] },
       evidenceByLabel,
       nodes
     );
   } else {
-    bubble.textContent = data.answer || "Unable to generate a response.";
+    bubble.textContent = answerText || "Unable to generate a response.";
   }
   item.appendChild(bubble);
 
@@ -324,7 +426,16 @@ function renderAssistant(item, data) {
   meta.append(`${displayModel(data.model || "unknown")} | ${latencySec} s`);
   const validCount = data.citations?.valid?.length || 0;
   const badCount = data.citations?.hallucinated?.length || 0;
-  if (data.ok && validCount === 0 && badCount === 0) {
+  const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  const missingSentences = Array.isArray(data.missing_citation_sentences)
+    ? data.missing_citation_sentences
+    : [];
+
+  if (isHalt) {
+    meta.append(" | ");
+    meta.appendChild(el("span", "flag", "HALT"));
+  }
+  if (!retrievalOnly && data.ok && validCount === 0 && badCount === 0 && !isHalt) {
     meta.append(" | ");
     meta.appendChild(el("span", "flag", "no citations"));
   }
@@ -332,6 +443,18 @@ function renderAssistant(item, data) {
     meta.append(" | ");
     meta.appendChild(el("span", "flag", `${badCount} unverified citation(s)`));
   }
+  if (missingSentences.length > 0) {
+    meta.append(" | ");
+    const flag = el("span", "flag", `${missingSentences.length} uncited sentence(s)`);
+    flag.title = missingSentences.join("\n");
+    meta.appendChild(flag);
+  }
+  warnings.forEach((warning) => {
+    meta.append(" | ");
+    const flag = el("span", "flag", warning);
+    flag.title = warning;
+    meta.appendChild(flag);
+  });
   item.appendChild(meta);
 
   if (evidenceList.length) item.appendChild(wrapper);
@@ -349,7 +472,7 @@ function showTyping(item) {
   item.appendChild(bubble);
 }
 
-async function consumeNdjsonStream(response, reply) {
+async function consumeNdjsonStream(response, reply, question) {
   const reader = response.body?.getReader();
   if (!reader) {
     throw new Error("Streaming response body is unavailable.");
@@ -413,18 +536,58 @@ async function consumeNdjsonStream(response, reply) {
   }
 
   if (finalDone) {
+    const evidence = finalDone.evidence?.length ? finalDone.evidence : latestEvidence;
+    const answerText = (finalDone.answer || streamedText || "").trim();
+    const evidenceByLabel = Object.fromEntries(evidence.map((e) => [e.label, e]));
+    const serverVerification = finalDone.verification;
+
+    if (serverVerification) {
+      const citations = evaluateCitations(answerText, evidenceByLabel);
+      const unknownIds = Array.isArray(serverVerification.unknown_ids)
+        ? serverVerification.unknown_ids
+        : [];
+      unknownIds.forEach((id) => {
+        if (!citations.hallucinated.includes(id)) citations.hallucinated.push(id);
+      });
+      citations.hallucinated.sort();
+
+      renderAssistant(reply, {
+        ...finalDone,
+        answer: answerText,
+        ok: Boolean(finalDone.ok) && Boolean(serverVerification.ok),
+        citations,
+        warnings: Array.isArray(serverVerification.warnings) ? serverVerification.warnings : [],
+        unknown_ids: unknownIds,
+        missing_citation_sentences: Array.isArray(serverVerification.missing_citation_sentences)
+          ? serverVerification.missing_citation_sentences
+          : [],
+        evidence,
+      });
+      return;
+    }
+
+    const verified = await verifyResponse(answerText, evidence, question);
     renderAssistant(reply, {
       ...finalDone,
-      evidence: finalDone.evidence?.length ? finalDone.evidence : latestEvidence,
+      answer: verified.text,
+      ok: finalDone.ok && verified.ok,
+      citations: verified.citations,
+      warnings: verified.warnings,
+      unknown_ids: verified.unknown_ids,
+      missing_citation_sentences: verified.missing_citation_sentences,
+      evidence,
     });
   } else if (streamedText) {
-    const evidenceByLabel = Object.fromEntries(latestEvidence.map((e) => [e.label, e]));
+    const verified = await verifyResponse(streamedText, latestEvidence, question);
     renderAssistant(reply, {
-      answer: streamedText,
-      ok: true,
+      answer: verified.text,
+      ok: verified.ok,
       model: serverProvider?.model || "stream",
       latency_ms: 0,
-      citations: evaluateCitations(streamedText, evidenceByLabel),
+      citations: verified.citations,
+      warnings: verified.warnings,
+      unknown_ids: verified.unknown_ids,
+      missing_citation_sentences: verified.missing_citation_sentences,
       evidence: latestEvidence,
     });
   }
@@ -465,7 +628,7 @@ async function ask(question) {
     const contentType = response.headers.get("content-type") || "";
     if (contentType.includes("application/x-ndjson")) {
       try {
-        await consumeNdjsonStream(response, reply);
+        await consumeNdjsonStream(response, reply, question);
       } catch (streamErr) {
         renderAssistant(reply, {
           answer: `Streaming interrupted (${streamErr.message}).`,
