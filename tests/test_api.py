@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from raglemetry import api
 from raglemetry.generation.provider import LLMProvider, LLMResponse
+from raglemetry.prompt import normalize_citations
 
 
 class StubProvider(LLMProvider):
@@ -76,11 +77,13 @@ def test_chat_stream_returns_ndjson_deltas_and_done_event(monkeypatch):
     assert len(done_events) == 1
 
     done = done_events[0]
+    expected_answer = normalize_citations("".join(provider._chunks).strip())
     assert done["ok"] is True
     assert done["model"] == "stub-model"
-    assert done["answer"] == "".join(provider._chunks).strip()
+    assert done["answer"] == expected_answer
     assert done["citations"]["valid"] == ["evidence_1", "evidence_2"]
     assert done["citations"]["hallucinated"] == ["evidence_9"]
+    assert done["verification"]["unknown_ids"] == ["evidence_9"]
     assert isinstance(done["latency_ms"], float)
     assert done["evidence"]
 
