@@ -14,8 +14,7 @@ source .venv/bin/activate
 pip install -e .
 raglemetry
 ```
-
-This opens [http://localhost:8000](http://localhost:8000/).
+This opens http://localhost:8000.
 
 By default the app runs in retrieval-only mode (`LLM_MODE=none`). It returns ranked evidence and citations without server-side LLM calls.
 
@@ -36,6 +35,14 @@ For local server-side generation via `/api/chat`, set `LLM_MODE=ollama` (with `O
 - `POST /api/verify-response` normalizes grouped, numeric, and post-period citations. It accepts shorthand `source_type` aliases (`log`, `git`, `telemetry`) alongside canonical types. It emits warnings for revert commits, runbooks, and missing root-cause hints.
 - The UI surfaces HALT, unverified citations, uncited sentence counts, and verification warning flags directly on assistant messages.
 
+## CI/CD incident triage
+
+The repository includes [.github/workflows/triage.yml](.github/workflows/triage.yml) for automated incident triage on `workflow_dispatch` and `push` to `main` (no `pull_request_target` or fork PR secret exposure).
+
+- **Scrubbing & ingest gate:** Collects the last 20 commits without author names/emails, redacts bearer/basic headers, JWTs, AWS `AKIA` keys, `key=value` secrets, emails, query strings, and `.internal`/`.corp`/`.local`/`.lan` hostnames, and refuses to ingest an empty corpus.
+- **Key & fallback handling:** Uses `secrets.OPENROUTER_API_KEY` in `openrouter` mode when configured, or falls back to `LLM_MODE=none`. On `401`, `403`, `429`, `5xx`, network/timeout errors, or invalid JSON, it restarts the container with `LLM_MODE=none`, re-ingests from the persisted `raglemetry-corpus` volume (`/app/incident-corpus`), and retries `/api/chat`.
+- **Non-blocking reporting:** Emits `::warning::` annotations for `HALT`, `unknown_ids`, uncited sentences, verification warnings, and `verification.ok=false`, writes the summary to `$GITHUB_STEP_SUMMARY`, uploads `raglemetry-triage-report` (`/tmp/triage_report.md`), and cleans up the container and volume.
+
 ## Run with Docker
 
 ```bash
@@ -49,7 +56,7 @@ The earlier container footprint (~952.5 MiB measured under a 1 GB cap) exceeded 
 
 ## Status
 
-- `pytest` passes across the test suite. It covers `/api/chat` NDJSON streaming, prompt verification checks, API tests, and retrieval-only / OpenRouter BYOK flows.
+- `pytest` passes across the test suite (49 tests). It covers `/api/chat` NDJSON streaming, prompt verification checks, API tests, and retrieval-only / OpenRouter BYOK flows.
 - The retrieval benchmark (10 synthetic queries) gives Hit@5 100%, Hit@1 60%, and MRR 0.783. It measures retrieval only, on a small synthetic set.
 - The Docker image builds and runs. `/api/health` returns 200, and retrieval-only answers work inside the container.
 
@@ -57,7 +64,7 @@ The earlier container footprint (~952.5 MiB measured under a 1 GB cap) exceeded 
 
 - Verification checks sentence-level `[evidence_N]` coverage, ID validity, and heuristic warnings (reverts, runbooks, root-cause hints). It does not prove semantic entailment or HALT correctness on multi-line outputs.
 - Each question stands alone. There is no conversation memory, by design.
-- OpenRouter API keys entered in the UI are kept in `sessionStorage` for the current browser tab and called directly from the client. If no key is set, the app stays in retrieval-only mode.
+- Browser BYOK keys stay in `sessionStorage` for the current tab; CI/CD triage uses a repository/environment secret (`OPENROUTER_API_KEY`) and relies on branch protection and environment approvals for access control. If no key is set, the app stays in retrieval-only mode.
 
 ## Documentation
 

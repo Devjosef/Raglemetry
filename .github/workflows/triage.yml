@@ -1,0 +1,232 @@
+name: Incident Triage
+
+# Runs only on manual dispatch or pushes to main (no pull_request_target or
+# fork PR secret exposure). Use branch protection and environment approvals
+# for org-level gating.
+on:
+  workflow_dispatch:
+    inputs:
+      question:
+        description: "Incident question to investigate"
+        required: true
+        default: "Why did latency spike after the latest deploy?"
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: incident-triage-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Build and start Raglemetry
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          set -euo pipefail
+          docker build -t raglemetry .
+          docker volume create raglemetry-corpus >/dev/null
+
+          docker_args=(-d --name raglemetry -p 8000:8000 -v raglemetry-corpus:/app/incident-corpus)
+          if [ -n "${OPENROUTER_API_KEY:-}" ]; then
+            docker_args+=(-e LLM_MODE=openrouter -e OPENROUTER_API_KEY)
+          else
+            docker_args+=(-e LLM_MODE=none)
+          fi
+
+          docker run "${docker_args[@]}" raglemetry
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -sf http://localhost:8000/api/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$ready" -ne 1 ]; then
+            echo "Raglemetry failed health check" >&2
+            docker logs raglemetry >&2 || true
+            exit 1
+          fi
+
+      - name: Scrub and ingest incident artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/incident-raw /tmp/incident-corpus
+          # No author names/emails: only short hash, subject, and file stats
+          git log -n 20 --stat --format='commit %h%n%s%n' > /tmp/incident-raw/git.txt
+
+          python3 - <<'EOF'
+          import re
+          from pathlib import Path
+
+          patterns = [
+              (re.compile(r"(?i)\bauthorization:\s*(bearer|basic)\s+\S+"), r"Authorization: \1 [REDACTED]"),
+              (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"), "[REDACTED_JWT]"),
+              (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+              (re.compile(r"(?i)\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)\S+"), r"\1\2[REDACTED]"),
+              (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
+              (re.compile(r"(https?://[^\s?#]+)\?[^\s]+"), r"\1?[REDACTED]"),
+              (re.compile(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:internal|corp|local|lan)\b", re.I), "[REDACTED_HOST]"),
+          ]
+
+          for src in Path("/tmp/incident-raw").rglob("*"):
+              if not src.is_file():
+                  continue
+              text = src.read_text(encoding="utf-8", errors="replace")
+              for pat, repl in patterns:
+                  text = pat.sub(repl, text)
+              (Path("/tmp/incident-corpus") / src.name).write_text(text, encoding="utf-8")
+          EOF
+
+          if ! find /tmp/incident-corpus -type f -size +0c | grep -q .; then
+            echo "Incident corpus is empty after scrubbing; refusing to ingest empty corpus" >&2
+            exit 1
+          fi
+
+          if command -v raglemetry >/dev/null 2>&1; then
+            raglemetry ingest --input /tmp/incident-corpus
+          else
+            docker cp /tmp/incident-corpus/. raglemetry:/app/incident-corpus/
+            docker exec raglemetry raglemetry ingest --input /app/incident-corpus
+          fi
+
+      - name: Query with fallback and emit non-blocking annotations
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          INCIDENT_QUESTION: ${{ inputs.question || 'Why did latency spike after the latest deploy?' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import json, os, subprocess, time, urllib.error, urllib.request
+
+          question = os.environ["INCIDENT_QUESTION"].strip() or "Why did latency spike after the latest deploy?"
+          has_key = bool(os.environ.get("OPENROUTER_API_KEY", "").strip())
+          mode_used = "unavailable"
+          data = None
+          retryable_errors = (OSError, RuntimeError, subprocess.CalledProcessError, ValueError)
+          HALT = {"answer": "HALT: Raglemetry /api/chat unreachable during triage.", "verification": {}}
+
+          def call_chat():
+              payload = json.dumps({"question": question, "stream": False}).encode()
+              req = urllib.request.Request(
+                  "http://localhost:8000/api/chat",
+                  data=payload,
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  return json.loads(resp.read().decode())
+
+          def should_restart_for_error(exc):
+              if isinstance(exc, urllib.error.HTTPError):
+                  return exc.code in (401, 403, 429) or exc.code >= 500
+              return True
+
+          def restart_retrieval_only():
+              subprocess.run(["docker", "rm", "-f", "raglemetry"], check=False)
+              subprocess.run(
+                  [
+                      "docker", "run", "-d", "--name", "raglemetry",
+                      "-p", "8000:8000",
+                      "-v", "raglemetry-corpus:/app/incident-corpus",
+                      "-e", "LLM_MODE=none",
+                      "raglemetry",
+                  ],
+                  check=True,
+              )
+              for _ in range(30):
+                  try:
+                      with urllib.request.urlopen("http://localhost:8000/api/health", timeout=5) as resp:
+                          if resp.status == 200:
+                              break
+                  except OSError:
+                      pass
+                  time.sleep(2)
+              else:
+                  raise RuntimeError("Raglemetry failed health check after LLM_MODE=none fallback restart")
+              # Rebuild the index in the fresh container from the persisted corpus
+              subprocess.run(
+                  ["docker", "exec", "raglemetry", "raglemetry", "ingest", "--input", "/app/incident-corpus"],
+                  check=True,
+              )
+
+          try:
+              data = call_chat()
+              mode_used = "openrouter (container env)" if has_key else "retrieval-only (LLM_MODE=none)"
+          except retryable_errors as exc:
+              if has_key and should_restart_for_error(exc):
+                  print(f"::warning::OpenRouter query failed ({exc}); restarting container with LLM_MODE=none")
+                  try:
+                      restart_retrieval_only()
+                      data = call_chat()
+                      mode_used = "retrieval-only fallback (LLM_MODE=none)"
+                  except retryable_errors as fallback_exc:
+                      print(f"::warning::Fallback /api/chat request failed ({fallback_exc})")
+                      data = HALT
+              else:
+                  print(f"::warning::/api/chat request failed ({exc})")
+                  data = HALT
+
+          ver = data.get("verification") or {}
+          ok = bool(ver.get("ok"))
+          missing = ver.get("missing_citation_sentences") or []
+          unknown_ids = ver.get("unknown_ids") or []
+          warnings = ver.get("warnings") or []
+          answer = (data.get("answer") or "").strip()
+          halted = answer.lstrip().startswith("HALT:")
+
+          if halted:
+              print("::warning::Raglemetry returned HALT response (non-blocking)")
+          if unknown_ids:
+              print(f"::warning::Raglemetry unknown citation IDs: {', '.join(str(x) for x in unknown_ids)}")
+          if missing:
+              print(f"::warning::Raglemetry uncited sentence count: {len(missing)}")
+          for w in warnings:
+              print(f"::warning::Raglemetry verification warning: {w}")
+          if not ok:
+              print("::warning::Raglemetry verification.ok=false (non-blocking annotation)")
+
+          summary = "\n".join([
+              "### Raglemetry Incident Triage",
+              f"- **Mode:** `{mode_used}`",
+              f"- **Verification OK (non-blocking):** `{ok}`",
+              f"- **HALT flag:** `{halted}`",
+              f"- **Uncited sentences:** `{len(missing)}`",
+              f"- **Unknown IDs:** `{', '.join(str(x) for x in unknown_ids) or 'none'}`",
+              f"- **Warnings:** `{', '.join(str(x) for x in warnings) or 'none'}`",
+              "",
+              answer,
+          ])
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(summary + "\n")
+          with open("/tmp/triage_report.md", "w", encoding="utf-8") as f:
+              f.write(summary + "\n")
+          EOF
+
+      - name: Upload triage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raglemetry-triage-report
+          path: /tmp/triage_report.md
+          if-no-files-found: ignore
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f raglemetry 2>/dev/null || true
+          docker volume rm -f raglemetry-corpus 2>/dev/null || true
