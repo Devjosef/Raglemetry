@@ -20,6 +20,10 @@ def _resolve_onnx_model_path(model_name: Optional[str] = None) -> Path:
     if candidate.is_dir() and (candidate / "model.onnx").is_file():
         return candidate / "model.onnx"
 
+    repo_model = Path(__file__).resolve().parents[2] / "models/onnx-minilm/model.onnx"
+    if repo_model.is_file():
+        return repo_model
+
     return Path("/tmp/onnx-minilm/model.onnx")
 
 
