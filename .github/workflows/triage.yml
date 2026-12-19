@@ -18,16 +18,34 @@ concurrency:
   group: incident-triage-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   triage:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 20
+
+      - name: Cache ONNX MiniLM model
+        id: onnx-cache
+        uses: actions/cache@v4
+        with:
+          path: models/onnx-minilm
+          key: onnx-minilm-v1-all-MiniLM-L6-v2
+
+      - name: Export ONNX MiniLM model if uncached
+        if: steps.onnx-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip
+          pip install --no-cache-dir "optimum[onnxruntime]" huggingface_hub
+          optimum-cli export onnx --model sentence-transformers/all-MiniLM-L6-v2 models/onnx-minilm
+          test -f models/onnx-minilm/model.onnx
+          test -f models/onnx-minilm/tokenizer.json
 
       - name: Build and start Raglemetry
         env:
@@ -36,8 +54,9 @@ jobs:
           set -euo pipefail
           docker build -t raglemetry .
           docker volume create raglemetry-corpus >/dev/null
+          docker volume create raglemetry-ingested >/dev/null
 
-          docker_args=(-d --name raglemetry -p 8000:8000 -v raglemetry-corpus:/app/incident-corpus)
+          docker_args=(-d --name raglemetry -p 8000:8000 -v raglemetry-corpus:/app/incident-corpus -v raglemetry-ingested:/app/data/ingested)
           if [ -n "${OPENROUTER_API_KEY:-}" ]; then
             docker_args+=(-e LLM_MODE=openrouter -e OPENROUTER_API_KEY)
           else
@@ -62,6 +81,8 @@ jobs:
           fi
 
       - name: Scrub and ingest incident artifacts
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/incident-raw /tmp/incident-corpus
@@ -96,11 +117,37 @@ jobs:
             exit 1
           fi
 
-          if command -v raglemetry >/dev/null 2>&1; then
-            raglemetry ingest --input /tmp/incident-corpus
+          docker cp /tmp/incident-corpus/git.txt raglemetry:/app/incident-corpus/git.txt
+          docker exec raglemetry python3 -m raglemetry.cli ingest \
+            --logs /app/incident-corpus/git.txt \
+            --out /app/data/ingested/corpus.yaml
+
+          docker rm -f raglemetry
+          docker_args=(
+            -d --name raglemetry -p 8000:8000
+            -v raglemetry-corpus:/app/incident-corpus -v raglemetry-ingested:/app/data/ingested
+            -e RAGLEMETRY_CORPUS_FILE=/app/data/ingested/corpus.yaml
+          )
+          if [ -n "${OPENROUTER_API_KEY:-}" ]; then
+            docker_args+=(-e LLM_MODE=openrouter -e OPENROUTER_API_KEY)
           else
-            docker cp /tmp/incident-corpus/. raglemetry:/app/incident-corpus/
-            docker exec raglemetry raglemetry ingest --input /app/incident-corpus
+            docker_args+=(-e LLM_MODE=none)
+          fi
+          docker run "${docker_args[@]}" raglemetry
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -sf http://localhost:8000/api/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$ready" -ne 1 ]; then
+            echo "Raglemetry failed health check after corpus reload" >&2
+            docker logs raglemetry >&2 || true
+            exit 1
           fi
 
       - name: Query with fallback and emit non-blocking annotations
@@ -142,7 +189,9 @@ jobs:
                       "docker", "run", "-d", "--name", "raglemetry",
                       "-p", "8000:8000",
                       "-v", "raglemetry-corpus:/app/incident-corpus",
+                      "-v", "raglemetry-ingested:/app/data/ingested",
                       "-e", "LLM_MODE=none",
+                      "-e", "RAGLEMETRY_CORPUS_FILE=/app/data/ingested/corpus.yaml",
                       "raglemetry",
                   ],
                   check=True,
@@ -157,11 +206,6 @@ jobs:
                   time.sleep(2)
               else:
                   raise RuntimeError("Raglemetry failed health check after LLM_MODE=none fallback restart")
-              # Rebuild the index in the fresh container from the persisted corpus
-              subprocess.run(
-                  ["docker", "exec", "raglemetry", "raglemetry", "ingest", "--input", "/app/incident-corpus"],
-                  check=True,
-              )
 
           try:
               data = call_chat()
@@ -229,4 +273,4 @@ jobs:
         if: always()
         run: |
           docker rm -f raglemetry 2>/dev/null || true
-          docker volume rm -f raglemetry-corpus 2>/dev/null || true
+          docker volume rm -f raglemetry-corpus raglemetry-ingested 2>/dev/null || true

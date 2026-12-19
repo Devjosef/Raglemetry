@@ -13,7 +13,7 @@ COPY . .
 ENV HF_HUB_OFFLINE=1 \
     ONNX_MODEL_PATH=/app/models/onnx-minilm/model.onnx
 
-EXPOSE 8001
+EXPOSE 8000
 
 HEALTHCHECK --start-period=90s CMD curl --fail http://localhost:${PORT:-8000}/api/health || exit 1
 
